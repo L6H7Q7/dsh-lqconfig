@@ -1076,6 +1076,15 @@ export async function revealPromptSource(target) {
   return { target, path: file, dir: path.dirname(file) };
 }
 
+/** 用默认程序打开 AGENTS.md（等效双击），方便直接编辑全局规则。 */
+export async function openAgentsFile() {
+  if (!existsSync(AGENTS_FILE)) throw new Error('AGENTS.md 不存在：' + AGENTS_FILE);
+  if (process.platform !== 'win32') throw new Error('当前平台不支持：' + process.platform);
+  const child = spawn('cmd.exe', ['/c', 'start', '', AGENTS_FILE], { detached: true, stdio: 'ignore', windowsHide: false });
+  child.unref();
+  return { path: AGENTS_FILE };
+}
+
 async function restartApp() {
   const exe = exePath();
   if (!existsSync(exe)) throw new Error('找不到应用可执行文件：' + exe);
@@ -1345,6 +1354,13 @@ export function apply(ctx) {
               const body = await readBody(req);
               try {
                 return sendJson(res, 200, { ok: true, ...(await revealPromptSource(body.target)) });
+              } catch (error) {
+                return sendJson(res, 400, { ok: false, error: String(error && error.message ? error.message : error) });
+              }
+            }
+            if (req.method === 'POST' && route === '/api/open-agents') {
+              try {
+                return sendJson(res, 200, { ok: true, ...(await openAgentsFile()) });
               } catch (error) {
                 return sendJson(res, 400, { ok: false, error: String(error && error.message ? error.message : error) });
               }

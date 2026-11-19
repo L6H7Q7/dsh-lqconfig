@@ -1722,9 +1722,6 @@ window.__ModuleLoader__.load({
 
       useEffect(() => acquireProxyPolling(), []);
       useEffect(() => acquireRulePolling(), []);
-      const [modeMenu, setModeMenu] = useState(false);
-      const modeMenuRef = React.useRef(null);
-      const [modeSaving, setModeSaving] = useState(false);
       const [balanceRefreshing, setBalanceRefreshing] = useState(false);
       const [sysProxyBusy, setSysProxyBusy] = useState(false);
       const [ytDelay, setYtDelay] = useState({ loading: true, running: false, ok: false, delay: null });
@@ -1775,56 +1772,11 @@ window.__ModuleLoader__.load({
         };
       }, []);
 
-      // 菜单打开时：点外部或按 Esc 关闭（捕获阶段监听，避免被内部 stopPropagation 挡住）
-      useEffect(() => {
-        if (!modeMenu) return undefined;
-        function onDocPointerDown(event) {
-          const node = modeMenuRef.current;
-          if (node && node.contains(event.target)) return;
-          setModeMenu(false);
-        }
-        function onDocKeyDown(event) {
-          if (event.key === 'Escape') setModeMenu(false);
-        }
-        document.addEventListener('pointerdown', onDocPointerDown, true);
-        document.addEventListener('keydown', onDocKeyDown, true);
-        return () => {
-          document.removeEventListener('pointerdown', onDocPointerDown, true);
-          document.removeEventListener('keydown', onDocKeyDown, true);
-        };
-      }, [modeMenu]);
-
-      async function postApi(path, body) {
-        const res = await fetch(API + path, {
-          method: 'POST', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(body),
-        });
-        const data = await res.json();
-        if (!data || !data.ok) throw new Error((data && data.error) || ('HTTP ' + res.status));
-        return data;
-      }
-
-      /** 左下角菜单：切换全局规则注入（开 / 关）。 */
-      async function applyPromptMode(target) {
-        if (modeSaving) return;
-        setModeMenu(false);
-        setModeSaving(true);
+      /** 左下角入口：直接用默认编辑器打开 AGENTS.md，改完即生效。 */
+      async function openAgents() {
         try {
-          const want = target === 'rules';
-          if (want !== ruleStatus.rules) {
-            const data = await postApi('/global-rules', { enabled: want });
-            if (data.changed) {
-              await refreshRuleStatus();
-              await new Promise(resolve => setTimeout(resolve, 600));
-              try { await fetch(API + '/restart', { method: 'POST' }); } catch { /* 重启请求失败不阻塞 */ }
-              return;
-            }
-          }
-          await refreshRuleStatus();
-        } catch (error) {
-          publishRule({ error: String(error && error.message ? error.message : error) });
-        }
-        setModeSaving(false);
+          await fetch(API + '/open-agents', { method: 'POST' });
+        } catch { /* 打开失败不打断用户 */ }
       }
 
       async function onBalanceRefresh(event) {
@@ -1843,20 +1795,15 @@ window.__ModuleLoader__.load({
         return acquireBalancePolling();
       }, [balance.enabled]);
 
-      // 与设置页「全局规则」一一对应：已注入 / 未注入
-      const aMode = ruleStatus.error ? '状态未知'
-        : !ruleStatus.loaded ? '读取中…'
-          : ruleStatus.rules ? '正常模式' : '未注入';
+      // 左下角 AGENTS.md 入口：颜色表示规则是否已存在
+      const aMode = 'AGENTS.md';
       const aColor = ruleStatus.error ? '#c0392b'
         : !ruleStatus.loaded ? 'rgba(128,128,128,0.6)'
           : ruleStatus.rules ? '#1e8449' : 'rgba(128,128,128,0.45)';
       const aHalo = ruleStatus.error || !ruleStatus.loaded ? 'none'
         : ruleStatus.rules ? '0 0 0 3px rgba(30,132,73,0.16)' : 'none';
-      const aDetail = '全局规则：' + aMode
-        + (ruleStatus.error ? '（' + ruleStatus.error + '）'
-          : !ruleStatus.loaded ? ''
-            : ruleStatus.rules ? '（已注入 AGENTS.md）'
-              : '（未注入，用预设原生人格）');
+      const aDetail = ruleStatus.error ? '点击打开 AGENTS.md 编辑（状态：' + ruleStatus.error + '）'
+        : '点击打开 AGENTS.md 直接编辑全局规则';
 
       const running = Boolean(state && state.running);
       const enabled = Boolean(state && state.enabled);
@@ -1916,17 +1863,15 @@ window.__ModuleLoader__.load({
           flex: '1 1 auto', minWidth: 0, width: wide ? '100%' : 'auto',
         },
       },
-        el('div', { ref: modeMenuRef, style: { position: 'relative' } },
+        el('div', { style: { position: 'relative' } },
           el('button', {
             type: 'button',
-            title: aDetail + '，点击切换模式',
-            'aria-haspopup': 'menu',
-            'aria-expanded': modeMenu ? 'true' : 'false',
-            onClick: (event) => { event.stopPropagation(); setModeMenu(!modeMenu); },
+            title: aDetail,
+            onClick: (event) => { event.stopPropagation(); void openAgents(); },
             style: {
               display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, width: '100%',
               padding: wide ? '6px 10px' : '6px', margin: 0,
-              background: modeMenu ? 'rgba(128,128,128,0.14)' : 'transparent',
+              background: 'transparent',
               border: 'none', borderRadius: 8, cursor: 'pointer', color: 'inherit',
               fontSize: 12, textAlign: 'left', justifyContent: wide ? 'flex-start' : 'center',
             },
@@ -1941,39 +1886,7 @@ window.__ModuleLoader__.load({
             }),
             wide ? el('span', {
               style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', opacity: 0.85 },
-            }, modeSaving ? '切换中…' : aMode) : null),
-          modeMenu ? el('div', {
-            role: 'menu',
-            style: {
-              position: 'absolute', bottom: '100%', left: 0, marginBottom: 6, minWidth: 168,
-              padding: 4, borderRadius: 10, zIndex: 9999,
-              border: '1px solid rgba(128,128,128,0.32)',
-              background: 'rgba(150,150,150,0.22)',
-              backdropFilter: 'blur(16px)', WebkitBackdropFilter: 'blur(16px)',
-              boxShadow: '0 8px 24px rgba(0,0,0,0.22)',
-            },
-          },
-            [['rules', '正常模式', '注入 AGENTS.md 全局规则'], ['off', '未注入', '不注入，用预设原生人格']].map(([mode, name, hint]) => {
-              const current = mode === 'rules' ? ruleStatus.rules : !ruleStatus.rules;
-              return el('button', {
-                key: mode,
-                type: 'button',
-                role: 'menuitemradio',
-                'aria-checked': current ? 'true' : 'false',
-                disabled: modeSaving,
-                onClick: (event) => { event.stopPropagation(); void applyPromptMode(mode); },
-                style: {
-                  display: 'flex', alignItems: 'center', gap: 8, width: '100%',
-                  padding: '6px 8px', margin: 0, background: current ? 'rgba(128,128,128,0.20)' : 'transparent',
-                  border: 'none', borderRadius: 7, cursor: modeSaving ? 'default' : 'pointer',
-                  color: 'inherit', fontSize: 12, textAlign: 'left',
-                },
-              },
-                el('span', { style: { width: 10, flex: '0 0 auto', opacity: current ? 0.9 : 0 } }, current ? '✓' : ''),
-                el('span', { style: { display: 'flex', flexDirection: 'column', minWidth: 0 } },
-                  el('span', { style: { whiteSpace: 'nowrap' } }, name),
-                  el('span', { style: { fontSize: 10, opacity: 0.6, whiteSpace: 'nowrap' } }, hint)));
-            })) : null),
+            }, aMode) : null)),
         balance.enabled ? el('button', {
           type: 'button',
           title: bDetail + '，点击立即刷新',
