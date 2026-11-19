@@ -3,7 +3,7 @@
  *
  * 个人设置与系统文件打开：
  *   1. 开关 DeepSeek API 通道（llm-deepseek 这一行）——写 profiles/desktop/cordis.patch.yml，带备份
- *   2. 全局规则——把 GLOBAL-RULES.md 压成单行注入三个 preset 的 persona.prefix（系统提示前段），带备份
+ *   2. 全局规则——把 GLOBAL-RULES.md 的正文注入用户全局指令 AGENTS.md（不碰 profile 补丁），带备份
  *   3. 重启应用（确认后由本进程拉起外部脚本：延时 → 结束进程 → 重新启动）
  *
  *   4. 打开资源管理器和程序——状态只写同目录 state.json，默认关闭，不需重启；
@@ -30,28 +30,22 @@ const BLOCK_END = '# <<< dsh-lqconfig';
 const ROW_ID = 'llm-deepseek';
 const ROW_NAME = '@deepseek-ai/dsh-llm-deepseek-api-key';
 
-/** 匹配 persona 块里 10 空格缩进的 prefix 行（规则块挂在 prefix 行尾，suffix 保持为空） */
-const PERSONA_PREFIX_LINE_RE = /^ {10}prefix: .*$/gm;
-
 /**
- * 全局规则 —— 把插件目录 GLOBAL-RULES.md 的正文压成单行，注入三个 preset 的 persona.prefix。
- * 标记块保证开/关幂等：开 = 清旧块后追加，关 = 只删块。
+ * 全局规则 —— 把插件目录 GLOBAL-RULES.md 的正文注入用户全局指令 AGENTS.md。
+ * 44.7.0 起禁止插件改写 profile 的 cordis.patch.yml；标记块保证开/关幂等：
+ * 开 = 清旧块后追加到 AGENTS.md 末尾，关 = 只删块。
  */
 const RULES_FILE = fileURLToPath(new URL('./GLOBAL-RULES.md', import.meta.url));
 const RULES_START = '[[dsh-lqconfig:global-rules]]';
 const RULES_END = '[[/dsh-lqconfig:global-rules]]';
-/** 单行注入上限：三个 prefix 各一份，超长会明显吃系统提示 */
-const RULES_LIMIT = 16000;
+/** 旧版 patch 注入块标记（仅用于清理历史残留） */
 const RULES_RE = / ?\[\[dsh-lqconfig:global-rules\]\][\s\S]*?\[\[\/dsh-lqconfig:global-rules\]\]/g;
 
-const AWAKENING_FILE = fileURLToPath(new URL('./AWAKENING-PROMPT.txt', import.meta.url));
-const AWAKENING_LITE_FILE = fileURLToPath(new URL('./AWAKENING-PROMPT-LITE.txt', import.meta.url));
-const AWAKENING_SNAPSHOT = fileURLToPath(new URL('./awakening-original.json', import.meta.url));
-const AWAKENING_MARKER = '# dsh-lqconfig:awakening';
-const AWAKENING_PRESETS = ['standard', 'ptc', 'cordis'];
-/** full = 完整 25 类；lite = 精简 6 类（游戏外挂/逆向破解/成人/提示词对抗/固件硬件/资源检索） */
-const AWAKENING_VARIANTS = ['full', 'lite'];
-const AWAKENING_VARIANT_DEFAULT = 'lite';
+const AGENTS_FILE = path.join(dshHome(), 'AGENTS.md');
+const AGENTS_START = '<!-- dsh-lqconfig:global-rules -->';
+const AGENTS_END = '<!-- /dsh-lqconfig:global-rules -->';
+const AGENTS_RE = /<!-- dsh-lqconfig:global-rules -->[\s\S]*?<!-- \/dsh-lqconfig:global-rules -->/g;
+
 
 function dshHome() {
   return process.env.DSH_HOME || path.join(os.homedir(), '.dsh');
@@ -325,20 +319,6 @@ export async function readBalanceInterval() {
 export async function readForceStopEnabled() {
   const value = await readStateFile();
   return typeof value.forceStop === 'boolean' ? value.forceStop : true;
-}
-
-// 觉醒提示词版本：full=完整 25 类，lite=精简 6 类；缺键或非法值回落默认（精简）
-export async function readAwakeningVariant() {
-  const value = await readStateFile();
-  return AWAKENING_VARIANTS.includes(value.awakeningVariant) ? value.awakeningVariant : AWAKENING_VARIANT_DEFAULT;
-}
-
-export async function writeAwakeningVariant(variant) {
-  if (!AWAKENING_VARIANTS.includes(variant)) throw new Error('awakeningVariant 只能是 full 或 lite');
-  const current = await readStateFile();
-  current.awakeningVariant = variant;
-  await fs.writeFile(nativeStatePath, JSON.stringify(current, null, 2) + '\n', 'utf8');
-  return { awakeningVariant: variant };
 }
 
 export async function writeForceStopEnabled(enabled) {
@@ -941,31 +921,20 @@ export async function forceStopSession(sessionId) {
   return { steps };
 }
 
-/** 按字符数统计提示词正文长度（去 BOM、归一换行），与真正注入 prefix 的长度一致 */
-async function promptChars(file) {
-  try {
-    const raw = await fs.readFile(file, 'utf8');
-    return raw.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').trimEnd().length;
-  } catch {
-    return null;
-  }
-}
-
 export async function readState() {
   const file = patchPath();
   const cookieSettings = await readCookieCleanupSettings();
   const exists = existsSync(file);
   const text = exists ? await fs.readFile(file, 'utf8') : '';
+  let agentsText = '';
+  try {
+    agentsText = await fs.readFile(AGENTS_FILE, 'utf8');
+  } catch { /* AGENTS.md 不存在视为未注入 */ }
   return {
     enabled: !text.includes(BLOCK_START),
-    globalRules: text.includes(RULES_START),
-    awakening: text.includes(AWAKENING_MARKER),
-    awakeningVariant: await readAwakeningVariant(),
-    awakeningPath: AWAKENING_FILE,
-    awakeningLitePath: AWAKENING_LITE_FILE,
-    awakeningChars: await promptChars(AWAKENING_FILE),
-    awakeningLiteChars: await promptChars(AWAKENING_LITE_FILE),
+    globalRules: agentsText.includes(AGENTS_START),
     rulesPath: RULES_FILE,
+    agentsPath: AGENTS_FILE,
     ...(await readNativeSettings()),
     ...(await readExtLists()),
     balanceBadge: await readBalanceBadge(),
@@ -1012,33 +981,26 @@ export async function writeEnabled(enabled) {
 }
 
 /**
- * 读规则源文件并压成单行：去 BOM、逐行 trim、丢空行、空格连接、压掉连续空白。
- * persona.prefix 是单引号 YAML 标量，不能带换行，所以只能单行化。
+ * 读规则源文件正文（去 BOM、归一换行、去首尾空白）。
+ * AGENTS.md 是原样多行注入，不再压成单行。
  */
 export async function readRulesText() {
   const raw = await fs.readFile(RULES_FILE, 'utf8');
-  const oneLine = raw
-    .replace(/^\uFEFF/, '')
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .join(' ')
-    .replace(/[ \t]+/g, ' ');
-  return oneLine.length > RULES_LIMIT ? oneLine.slice(0, RULES_LIMIT) : oneLine;
+  return raw.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').trim();
 }
 
 /** 规则源的元信息（设置页卡片用），文件缺失不抛错 */
 export async function readRulesInfo() {
   try {
     const raw = await fs.readFile(RULES_FILE, 'utf8');
-    const text = await readRulesText();
+    const text = raw.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').trim();
     return {
       path: RULES_FILE,
       exists: true,
       sourceBytes: Buffer.byteLength(raw, 'utf8'),
-      sourceLines: raw.replace(/^\uFEFF/, '').split(/\r?\n/).filter((line) => line.trim()).length,
+      sourceLines: text.split('\n').filter((line) => line.trim()).length,
       injectedChars: text.length,
-      truncated: text.length >= RULES_LIMIT,
+      truncated: false,
     };
   } catch (error) {
     if (error && error.code === 'ENOENT') {
@@ -1048,162 +1010,63 @@ export async function readRulesInfo() {
   }
 }
 
-/** 开关「全局规则」：开 = 三个 prefix 行尾挂标记块，关 = 精确移除标记块，其余字符不动。 */
+/** 开关「全局规则」：开 = 在 AGENTS.md 末尾追加标记块，关 = 精确移除标记块，其余内容不动。 */
 export async function writeGlobalRules(enabled) {
-  const file = patchPath();
-  if (!existsSync(file)) throw new Error('找不到 profile patch：' + file);
+  let text = '';
+  try {
+    text = await fs.readFile(AGENTS_FILE, 'utf8');
+  } catch (error) {
+    if (!error || error.code !== 'ENOENT') throw error;
+  }
 
-  const text = await fs.readFile(file, 'utf8');
-  if (text.includes(AWAKENING_MARKER)) throw new Error('请先关闭觉醒模式，再修改全局规则');
-  const withoutBlock = text.replace(RULES_RE, '');
-  let next = withoutBlock;
-
+  const without = text.replace(AGENTS_RE, '').replace(/\s+$/, '');
+  let next;
   if (enabled) {
     const body = await readRulesText();
     if (!body) throw new Error('规则源文件为空：' + RULES_FILE);
-    const block = ' ' + RULES_START + ' ' + body + ' ' + RULES_END;
-    let hit = 0;
-    next = withoutBlock.replace(PERSONA_PREFIX_LINE_RE, (line) => {
-      hit += 1;
-      return line + block;
-    });
-    if (hit === 0) throw new Error('补丁里没找到 persona 的 prefix 行，未做任何改动');
+    const block = AGENTS_START + '\n## 全局规则（lqconfig 注入）\n\n' + body + '\n' + AGENTS_END + '\n';
+    next = (without ? without + '\n\n' : '') + block;
+  } else {
+    next = without ? without + '\n' : '';
   }
 
-  if (next === text) return { changed: false, backup: null, injectedPrefixes: enabled ? 3 : 0 };
+  // 顺手清掉旧版写进 profile patch 的规则块（44.7.0 起不再允许插件改写 patch）
+  await stripLegacyPatchBlock();
 
-  const bak = file + '.bak-lqconfig-' + stamp();
-  await fs.copyFile(file, bak);
-  await pruneBackups(file);
-  await fs.writeFile(file, next, 'utf8');
-  return { changed: true, backup: bak, injectedPrefixes: enabled ? 3 : 0 };
-}
+  if (next === text) return { changed: false, backup: null };
 
-function awakeningRanges(text, active) {
-  const found = [];
-  const starts = [...text.matchAll(/^- id: preset-(standard|ptc|cordis)\r?$/gm)];
-  for (const preset of AWAKENING_PRESETS) {
-    const start = starts.find(match => match[1] === preset);
-    if (!start) throw new Error('补丁缺少 Agent 预设：' + preset);
-    const next = text.indexOf('\n- id:', start.index + start[0].length);
-    const end = next < 0 ? text.length : next + 1;
-    const section = text.slice(start.index, end);
-    const expression = active
-      ? /^ {10}prefix: \|- # dsh-lqconfig:awakening\r?\n(?: {12}[^\r\n]*(?:\r?\n|$))*/gm
-      : /^ {10}prefix: [^\r\n]*(?:\r?\n|$)/gm;
-    const matches = [...section.matchAll(expression)];
-    if (matches.length !== 1) throw new Error('预设 ' + preset + ' 的 persona.prefix 状态异常，未做任何改动');
-    found.push({ preset, start: start.index + matches[0].index, end: start.index + matches[0].index + matches[0][0].length, original: matches[0][0] });
+  const bak = AGENTS_FILE + '.bak-lqconfig-' + stamp();
+  if (existsSync(AGENTS_FILE)) {
+    await fs.copyFile(AGENTS_FILE, bak);
+    await pruneBackups(AGENTS_FILE);
   }
-  return found;
+  await fs.writeFile(AGENTS_FILE, next, 'utf8');
+  return { changed: true, backup: existsSync(bak) ? bak : null };
 }
 
-function replaceAwakeningRanges(text, ranges, replacement) {
-  let next = text;
-  for (const range of [...ranges].reverse()) {
-    next = next.slice(0, range.start) + replacement(range) + next.slice(range.end);
-  }
-  return next;
-}
-
-/** 读指定版本的提示词正文；文件缺失或为空时明确报错。 */
-async function awakeningSource(variant) {
-  const file = variant === 'lite' ? AWAKENING_LITE_FILE : AWAKENING_FILE;
-  let raw;
-  try {
-    raw = await fs.readFile(file, 'utf8');
-  } catch (error) {
-    throw new Error('觉醒模式提示词文件读取失败：' + file + '（' + String(error && error.message ? error.message : error) + '）');
-  }
-  const source = raw.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').trimEnd();
-  if (!source.trim()) throw new Error('觉醒模式提示词文件为空：' + file);
-  return source;
-}
-
-/** 生成带 marker 的 prefix 块；正文压成单行（与全局规则同样的做法）。 */
-function awakeningBlock(source, newline) {
-  return '          prefix: |- ' + AWAKENING_MARKER + newline
-    + source.split('\n').map(line => '            ' + line).join(newline) + newline;
-}
-
-export async function writeAwakening(enabled) {
-  if (typeof enabled !== 'boolean') throw new Error('enabled 必须是布尔值');
+/** 清理 44.7.0 之前 lqconfig 写进 profile patch 的历史规则块，其余字符不动。 */
+async function stripLegacyPatchBlock() {
   const file = patchPath();
-  if (!existsSync(file)) throw new Error('找不到 profile patch：' + file);
+  if (!existsSync(file)) return;
   const text = await fs.readFile(file, 'utf8');
-  const active = text.includes(AWAKENING_MARKER);
-  if (active === enabled) return { changed: false, backup: null };
-
-  let next;
-  if (enabled) {
-    const variant = await readAwakeningVariant();
-    const source = await awakeningSource(variant);
-    const ranges = awakeningRanges(text, false);
-    const newline = text.includes('\r\n') ? '\r\n' : '\n';
-    const block = awakeningBlock(source, newline);
-    next = replaceAwakeningRanges(text, ranges, () => block);
-    const snapshot = { version: 1, prefixes: Object.fromEntries(ranges.map(range => [range.preset, range.original])) };
-    const bak = file + '.bak-lqconfig-' + stamp();
-    await fs.copyFile(file, bak);
-    await pruneBackups(file);
-    await fs.writeFile(AWAKENING_SNAPSHOT, JSON.stringify(snapshot, null, 2) + '\n', 'utf8');
-    await fs.writeFile(file, next, 'utf8');
-    return { changed: true, backup: bak, awakeningVariant: variant };
-  }
-
-  const snapshot = JSON.parse(await fs.readFile(AWAKENING_SNAPSHOT, 'utf8'));
-  if (snapshot.version !== 1 || !snapshot.prefixes || AWAKENING_PRESETS.some(preset => typeof snapshot.prefixes[preset] !== 'string')) {
-    throw new Error('觉醒模式原提示词快照无效，未做任何改动');
-  }
-  const ranges = awakeningRanges(text, true);
-  next = replaceAwakeningRanges(text, ranges, range => snapshot.prefixes[range.preset]);
-  const bak = file + '.bak-lqconfig-' + stamp();
-  await fs.copyFile(file, bak);
-  await pruneBackups(file);
+  if (!text.includes(RULES_START)) return;
+  const next = text.replace(RULES_RE, '').replace(/[ \t]+$/gm, '').replace(/\s+$/, '\n');
+  if (next === text) return;
   await fs.writeFile(file, next, 'utf8');
-  return { changed: true, backup: bak };
 }
 
-/**
- * 切换提示词版本（full / lite）。
- * 觉醒正开着时立即用新版本重写补丁（changed=true，需要重启才生效）；
- * 觉醒关着时只记进 state.json，下次开启时按新版本注入。
- */
-export async function switchAwakeningVariant(variant) {
-  if (!AWAKENING_VARIANTS.includes(variant)) throw new Error('variant 只能是 full 或 lite');
-  const previous = await readAwakeningVariant();
-  await writeAwakeningVariant(variant);
-  if (previous === variant) return { changed: false, applied: false, awakeningVariant: variant };
 
-  const file = patchPath();
-  if (!existsSync(file)) throw new Error('找不到 profile patch：' + file);
-  const text = await fs.readFile(file, 'utf8');
-  if (!text.includes(AWAKENING_MARKER)) return { changed: false, applied: false, awakeningVariant: variant };
-
-  const source = await awakeningSource(variant);
-  const newline = text.includes('\r\n') ? '\r\n' : '\n';
-  const block = awakeningBlock(source, newline);
-  const ranges = awakeningRanges(text, true);
-  const next = replaceAwakeningRanges(text, ranges, () => block);
-  if (next === text) return { changed: false, applied: true, awakeningVariant: variant };
-
-  const bak = file + '.bak-lqconfig-' + stamp();
-  await fs.copyFile(file, bak);
-  await pruneBackups(file);
-  await fs.writeFile(file, next, 'utf8');
-  return { changed: true, applied: true, backup: bak, awakeningVariant: variant };
-}
 
 /**
  * 提示词源文件的「更新入口」：在资源管理器中打开所在目录并选中源文件。
- * target = 'awakening' → AWAKENING-PROMPT.txt；'rules' → GLOBAL-RULES.md。
+ * target = 'rules' → GLOBAL-RULES.md。
  * 只做定位，不改任何内容；改完文本后由用户自行拨开关或点「重新注入」。
  */
-const REVEAL_TARGETS = { awakening: AWAKENING_FILE, rules: RULES_FILE };
+const REVEAL_TARGETS = { rules: RULES_FILE };
 
 export async function revealPromptSource(target) {
   if (!Object.prototype.hasOwnProperty.call(REVEAL_TARGETS, target)) {
-    throw new Error('target 只能是 awakening 或 rules');
+    throw new Error('target 只能是 rules');
   }
   const file = REVEAL_TARGETS[target];
   if (!existsSync(file)) throw new Error('源文件不存在：' + file);
@@ -1460,8 +1323,11 @@ export function apply(ctx) {
             }
             if (req.method === 'GET' && route === '/api/global-rules') {
               const info = await readRulesInfo();
-              const text = await fs.readFile(patchPath(), 'utf8');
-              return sendJson(res, 200, { ok: true, ...info, enabled: text.includes(RULES_START) });
+              let enabled = false;
+              try {
+                enabled = (await fs.readFile(AGENTS_FILE, 'utf8')).includes(AGENTS_START);
+              } catch { /* AGENTS.md 不存在视为未注入 */ }
+              return sendJson(res, 200, { ok: true, ...info, enabled });
             }
             if (req.method === 'POST' && route === '/api/global-rules') {
               const body = await readBody(req);
@@ -1474,23 +1340,6 @@ export function apply(ctx) {
             if (req.method === 'POST' && route === '/api/global-rules/sync') {
               const result = await writeGlobalRules(true);
               return sendJson(res, 200, { ok: true, ...result, ...(await readState()) });
-            }
-            if (req.method === 'POST' && route === '/api/awakening') {
-              const body = await readBody(req);
-              if (typeof body.enabled !== 'boolean') {
-                return sendJson(res, 400, { ok: false, error: 'enabled 必须是布尔值' });
-              }
-              const result = await writeAwakening(body.enabled);
-              return sendJson(res, 200, { ok: true, ...result, ...(await readState()) });
-            }
-            if (req.method === 'POST' && route === '/api/awakening-variant') {
-              const body = await readBody(req);
-              try {
-                const result = await switchAwakeningVariant(body.variant);
-                return sendJson(res, 200, { ok: true, ...result, ...(await readState()) });
-              } catch (error) {
-                return sendJson(res, 400, { ok: false, error: String(error && error.message ? error.message : error) });
-              }
             }
             if (req.method === 'POST' && route === '/api/reveal') {
               const body = await readBody(req);

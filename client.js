@@ -21,12 +21,6 @@ window.__ModuleLoader__.load({
 
     const API = '/dsh-lqconfig/api';
 
-    /** 提示词正文字符数的展示后缀：读不到就不显示（不做假数据） */
-    function charsSuffix(n) {
-      const v = Number(n);
-      return Number.isFinite(v) && v > 0 ? ' / ' + (v / 1000).toFixed(1) + 'K' : '';
-    }
-
     /* ---------------- 代理状态：侧边栏徽标与设置卡片共用 ---------------- */
     let proxySnapshot = {
       state: null, error: '', at: 0,
@@ -96,56 +90,50 @@ window.__ModuleLoader__.load({
         () => balanceSnapshot,
       );
     }
-    /* ---------------- 提示词模式徽标：左下角最上方，正常 / 进化 / 觉醒 / 未注入 ---------------- */
-    let awakeningSnapshot = { loaded: false, awakening: false, rules: false, variant: 'lite', error: '' };
-    const awakeningSubscribers = new Set();
-    function publishAwakening(patch) {
-      awakeningSnapshot = { ...awakeningSnapshot, ...patch };
-      for (const listener of [...awakeningSubscribers]) listener();
+    /* ---------------- 全局规则徽标：左下角最上方，已注入 / 未注入 ---------------- */
+    let ruleSnapshot = { loaded: false, rules: false, error: '' };
+    const ruleSubscribers = new Set();
+    function publishRule(patch) {
+      ruleSnapshot = { ...ruleSnapshot, ...patch };
+      for (const listener of [...ruleSubscribers]) listener();
     }
-    function useAwakeningStatus() {
+    function useRuleStatus() {
       return React.useSyncExternalStore(
-        React.useCallback((listener) => { awakeningSubscribers.add(listener); return () => awakeningSubscribers.delete(listener); }, []),
-        () => awakeningSnapshot,
+        React.useCallback((listener) => { ruleSubscribers.add(listener); return () => ruleSubscribers.delete(listener); }, []),
+        () => ruleSnapshot,
       );
     }
-    async function refreshAwakeningStatus() {
+    async function refreshRuleStatus() {
       try {
         const response = await fetch(API + '/state', { cache: 'no-store' });
         const data = await response.json();
         if (!data || !data.ok) throw new Error((data && data.error) || ('HTTP ' + response.status));
-        publishAwakening({
-          loaded: true,
-          awakening: data.awakening === true,
-          rules: data.globalRules === true,
-          variant: data.awakeningVariant === 'full' ? 'full' : 'lite',
-          error: '',
-        });
+        publishRule({ loaded: true, rules: data.globalRules === true, error: '' });
       } catch (error) {
-        publishAwakening({ loaded: true, error: String(error && error.message ? error.message : error) });
+        publishRule({ loaded: true, error: String(error && error.message ? error.message : error) });
       }
     }
-    let awakeningPollTimer = null;
-    let awakeningPollUsers = 0;
-    function onAwakeningVisibility() {
-      if (typeof document !== 'undefined' && !document.hidden) void refreshAwakeningStatus();
+    let rulePollTimer = null;
+    let rulePollUsers = 0;
+    function onRuleVisibility() {
+      if (typeof document !== 'undefined' && !document.hidden) void refreshRuleStatus();
     }
-    function acquireAwakeningPolling() {
-      awakeningPollUsers += 1;
-      if (awakeningPollTimer === null) {
-        void refreshAwakeningStatus();
-        awakeningPollTimer = setInterval(() => {
+    function acquireRulePolling() {
+      rulePollUsers += 1;
+      if (rulePollTimer === null) {
+        void refreshRuleStatus();
+        rulePollTimer = setInterval(() => {
           if (typeof document !== 'undefined' && document.hidden) return;
-          void refreshAwakeningStatus();
+          void refreshRuleStatus();
         }, 30000);
-        if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onAwakeningVisibility);
+        if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onRuleVisibility);
       }
       return () => {
-        awakeningPollUsers -= 1;
-        if (awakeningPollUsers > 0 || awakeningPollTimer === null) return;
-        clearInterval(awakeningPollTimer);
-        awakeningPollTimer = null;
-        if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onAwakeningVisibility);
+        rulePollUsers -= 1;
+        if (rulePollUsers > 0 || rulePollTimer === null) return;
+        clearInterval(rulePollTimer);
+        rulePollTimer = null;
+        if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onRuleVisibility);
       };
     }
 
@@ -1093,15 +1081,6 @@ window.__ModuleLoader__.load({
       const [rulesMessage, setRulesMessage] = useState('');
       const [rulesTone, setRulesTone] = useState('note');
       const [rulesInfo, setRulesInfo] = useState(null);
-      const [awakening, setAwakening] = useState(false);
-      const [awakeningSaving, setAwakeningSaving] = useState(false);
-      const [awakeningMessage, setAwakeningMessage] = useState('');
-      const [awakeningTone, setAwakeningTone] = useState('note');
-      const [awakeningPath, setAwakeningPath] = useState('');
-      const [awakeningVariant, setAwakeningVariant] = useState('lite');
-      const [awakeningChars, setAwakeningChars] = useState(null);
-      const [awakeningLiteChars, setAwakeningLiteChars] = useState(null);
-      const [variantSaving, setVariantSaving] = useState(false);
       const [revealing, setRevealing] = useState('');
       // 名单编辑：'' = 没在输入；'folder' / 'program' = 哪个名单正在加一个格。
       const [extEditing, setExtEditing] = useState('');
@@ -1110,9 +1089,6 @@ window.__ModuleLoader__.load({
 
       /* ---- 列表 / 二级页 ---- */
       const [detail, setDetail] = useState('');
-      const [promptSaving, setPromptSaving] = useState(false);
-      const [promptMessage, setPromptMessage] = useState('');
-      const [promptTone, setPromptTone] = useState('note');
       const [cookie, setCookie] = useState(null);
       const [listMessage, setListMessage] = useState('');
 
@@ -1204,11 +1180,6 @@ window.__ModuleLoader__.load({
           if (!data.ok) throw new Error(data.error || '读取失败');
           setHidden(!data.enabled);
           setRules(Boolean(data.globalRules));
-          setAwakening(Boolean(data.awakening));
-          setAwakeningPath(data.awakeningPath || '');
-          setAwakeningVariant(data.awakeningVariant === 'full' ? 'full' : 'lite');
-          setAwakeningChars(Number.isFinite(data.awakeningChars) ? data.awakeningChars : null);
-          setAwakeningLiteChars(Number.isFinite(data.awakeningLiteChars) ? data.awakeningLiteChars : null);
           setPatchPath(data.patchPath || '');
           setCookie({
             enabled: data.cookieAutoClean !== false,
@@ -1289,87 +1260,27 @@ window.__ModuleLoader__.load({
         }
       }
 
-      async function persistAwakening(next) {
-        setAwakeningSaving(true);
-        setAwakeningMessage('');
-        try {
-          const res = await fetch(API + '/awakening', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ enabled: next }),
-          });
-          const data = await res.json();
-          if (!data.ok) throw new Error(data.error || '保存失败');
-          setAwakening(Boolean(data.awakening));
-          if (data.changed) {
-            await restartAt('awakening');
-            return;
-          }
-          setAwakeningMessage('没有变化，无需重启。');
-          setAwakeningTone('note');
-          setAwakeningSaving(false);
-        } catch (error) {
-          setAwakening(!next);
-          setAwakeningMessage('保存失败：' + String(error && error.message ? error.message : error));
-          setAwakeningTone('warn');
-          setAwakeningSaving(false);
-        }
-      }
-
-      /**
-       * 切换觉醒提示词版本：lite（精简 6 类）/ full（完整 25 类）。
-       * 觉醒开着时后端会立即用新版本重写补丁，需要重启才生效；关着时只记配置。
-       */
-      async function persistAwakeningVariant(next) {
-        if (next === awakeningVariant || variantSaving) return;
-        const label = next === 'lite' ? '精简版' : '完整版';
-        setVariantSaving(true);
-        setAwakeningMessage('');
-        try {
-          const res = await fetch(API + '/awakening-variant', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ variant: next }),
-          });
-          const data = await res.json();
-          if (!data.ok) throw new Error(data.error || '切换失败');
-          setAwakeningVariant(data.awakeningVariant === 'full' ? 'full' : 'lite');
-          if (data.changed) {
-            await restartAt('awakening');
-            return;
-          }
-          setAwakeningMessage(data.applied === false ? '已切换为' + label + '；觉醒未开启，下次开启时生效。' : '已是' + label + '，未做改动。');
-          setAwakeningTone('ok');
-        } catch (error) {
-          setAwakeningMessage('切换失败：' + String(error && error.message ? error.message : error));
-          setAwakeningTone('warn');
-        }
-        setVariantSaving(false);
-      }
-
       /**
        * 提示词更新入口：在资源管理器里打开源文件所在目录并选中它。
-       * which: 'rules' → GLOBAL-RULES.md；'awakening' → AWAKENING-PROMPT.txt。
+       * which: 'rules' → GLOBAL-RULES.md。
        * 只定位不改内容，用户改完文本再拨开关或点「重新注入」。
        */
-      async function reveal(which) {
-        setRevealing(which);
-        const setM = which === 'rules' ? setRulesMessage : setAwakeningMessage;
-        const setT = which === 'rules' ? setRulesTone : setAwakeningTone;
-        setM('');
+      async function reveal() {
+        setRevealing('rules');
+        setRulesMessage('');
         try {
           const res = await fetch(API + '/reveal', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ target: which }),
+            body: JSON.stringify({ target: 'rules' }),
           });
           const data = await res.json();
           if (!data.ok) throw new Error(data.error || '打开失败');
-          setM('已在资源管理器中打开：' + data.dir + '（已选中 ' + (data.path || '').split(/[\\/]/).pop() + '）');
-          setT('ok');
+          setRulesMessage('已在资源管理器中打开：' + data.dir + '（已选中 ' + (data.path || '').split(/[\\/]/).pop() + '）');
+          setRulesTone('ok');
         } catch (error) {
-          setM('打开目录失败：' + String(error && error.message ? error.message : error));
-          setT('warn');
+          setRulesMessage('打开目录失败：' + String(error && error.message ? error.message : error));
+          setRulesTone('warn');
         }
         setRevealing('');
       }
@@ -1388,9 +1299,9 @@ window.__ModuleLoader__.load({
           const data = await res.json();
           if (!data.ok) throw new Error(data.error || '重新注入失败');
           setRules(Boolean(data.globalRules));
-          setRulesMessage(data.changed ? '已重新注入三个预设，正在重启…' : '源文件未变，补丁已是最新。');
+          setRulesMessage(data.changed ? '已重新注入 AGENTS.md，正在重启…' : '源文件未变，AGENTS.md 已是最新。');
           setRulesTone(data.changed ? 'note' : 'ok');
-          void refreshAwakeningStatus();
+          void refreshRuleStatus();
           if (data.changed) {
             await restartAt('rules');
             return;
@@ -1403,21 +1314,7 @@ window.__ModuleLoader__.load({
         }
       }
 
-      /* ---------- 提示词：全局规则与觉醒合并成一个三态菜单 ---------- */
-
-      function currentPromptMode() {
-        if (rules) return 'rules';
-        if (awakening) return awakeningVariant === 'full' ? 'full' : 'lite';
-        return 'off';
-      }
-
-      function promptLabel() {
-        const mode = currentPromptMode();
-        if (mode === 'rules') return '正常模式';
-        if (mode === 'full') return '觉醒 · 25 类';
-        if (mode === 'lite') return '进化 · 6 类';
-        return '未注入';
-      }
+      /* ---------- 全局规则：开 / 关两态 ---------- */
 
       async function postJson(path, body) {
         const res = await fetch(API + path, {
@@ -1430,57 +1327,29 @@ window.__ModuleLoader__.load({
         return data;
       }
 
-      /* 目标态：'off' | 'lite' | 'full' | 'rules'。先关掉冲突的那份，再开目标那份，只重启一次。 */
-      async function applyPrompt(target) {
-        if (promptSaving) return;
-        if (target === currentPromptMode()) return;
-        setPromptSaving(true);
-        setPromptMessage('');
-        setPromptTone('note');
-        let changed = false;
+      /** 目标态：true = 注入 AGENTS.md；false = 移除注入。 */
+      async function applyPrompt(next) {
+        if (rulesSaving || next === rules) return;
+        setRulesSaving(true);
+        setRulesMessage('');
+        setRulesTone('note');
         try {
-          if (rules && target !== 'rules') {
-            const r = await postJson('/global-rules', { enabled: false });
-            if (r.changed) changed = true;
-            setRules(Boolean(r.globalRules));
-          }
-          if (awakening && target !== 'lite' && target !== 'full') {
-            const a = await postJson('/awakening', { enabled: false });
-            if (a.changed) changed = true;
-            setAwakening(Boolean(a.awakening));
-          }
-          if (target === 'lite' || target === 'full') {
-            if (awakeningVariant !== target) {
-              const v = await postJson('/awakening-variant', { variant: target });
-              if (v.changed) changed = true;
-              setAwakeningVariant(v.awakeningVariant === 'full' ? 'full' : 'lite');
-            }
-            if (!awakening) {
-              const a = await postJson('/awakening', { enabled: true });
-              if (a.changed) changed = true;
-              setAwakening(Boolean(a.awakening));
-            }
-          }
-          if (target === 'rules' && !rules) {
-            const r = await postJson('/global-rules', { enabled: true });
-            if (r.changed) changed = true;
-            setRules(Boolean(r.globalRules));
-          }
-          if (changed) {
-            void refreshAwakeningStatus();
-            await restartAt('prompt');
+          const r = await postJson('/global-rules', { enabled: next });
+          setRules(Boolean(r.globalRules));
+          void refreshRuleStatus();
+          if (r.changed) {
+            await restartAt('rules');
             return;
           }
-          setPromptMessage('已是最新状态，无需重启。');
-          setPromptTone('ok');
-          void refreshAwakeningStatus();
+          setRulesMessage('已是最新状态，无需重启。');
+          setRulesTone('ok');
         } catch (error) {
-          setPromptMessage('切换失败：' + String(error && error.message ? error.message : error));
-          setPromptTone('warn');
+          setRulesMessage('切换失败：' + String(error && error.message ? error.message : error));
+          setRulesTone('warn');
           await load();
-          void refreshAwakeningStatus();
+          void refreshRuleStatus();
         }
-        setPromptSaving(false);
+        setRulesSaving(false);
       }
 
       async function toggleProxy(next) {
@@ -1512,15 +1381,9 @@ window.__ModuleLoader__.load({
 
       /** which: 'api' | 'rules' —— 重启状态显示在触发它的那张卡片上 */
       async function restartAt(which) {
-        const setS = which === 'awakening' ? setAwakeningSaving
-          : which === 'prompt' ? setPromptSaving
-            : which === 'rules' ? setRulesSaving : setSaving;
-        const setM = which === 'awakening' ? setAwakeningMessage
-          : which === 'prompt' ? setPromptMessage
-            : which === 'rules' ? setRulesMessage : setMessage;
-        const setT = which === 'awakening' ? setAwakeningTone
-          : which === 'prompt' ? setPromptTone
-            : which === 'rules' ? setRulesTone : setTone;
+        const setS = which === 'rules' ? setRulesSaving : setSaving;
+        const setM = which === 'rules' ? setRulesMessage : setMessage;
+        const setT = which === 'rules' ? setRulesTone : setTone;
         setS(true);
         setM('正在重启，页面稍后会断开…');
         setT('note');
@@ -1590,12 +1453,12 @@ window.__ModuleLoader__.load({
         return el('div', { style: S.page },
           group([
             {
-              name: '系统提示词',
-              hint: promptLabel(),
-              checked: currentPromptMode() !== 'off',
-              disabled: promptSaving,
+              name: '全局规则',
+              hint: rules ? '已注入 AGENTS.md' : '未注入',
+              checked: rules,
+              disabled: rulesSaving,
               target: 'prompt',
-              onToggle: next => { void applyPrompt(next ? (awakeningVariant === 'full' ? 'full' : 'lite') : 'off'); },
+              onToggle: next => { void applyPrompt(next); },
             },
             {
               name: '隐藏 API',
@@ -1671,56 +1534,24 @@ window.__ModuleLoader__.load({
             'LQ配置'));
       }
 
-      function promptOption(mode, name, meta) {
-        const active = currentPromptMode() === mode;
-        return el('div', {
-          key: mode,
-          role: 'menuitemradio',
-          'aria-checked': active ? 'true' : 'false',
-          tabIndex: 0,
-          style: { ...S.optionRow, ...(active ? S.optionRowOn : {}) },
-          onClick: () => { void applyPrompt(mode); },
-          onKeyDown: event => {
-            if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); void applyPrompt(mode); }
-          },
-        },
-          el('span', { style: { ...S.radio, ...(active ? S.radioOn : {}) } },
-            active ? el('span', { style: S.radioDot }) : null),
-          el('div', { style: { minWidth: 0 } },
-            el('div', { style: S.optName }, name),
-            el('div', { style: S.optMeta }, meta)));
-      }
+
 
       function detailPromptCard() {
-        const mode = currentPromptMode();
         return el('div', { style: S.card },
           el('div', { style: S.head },
-            el('div', { style: S.title }, '系统提示词'),
-            el('span', { style: { fontSize: 12, color: V.fg2 } }, promptLabel())),
-          el('div', { style: S.desc }, '列表里的开关决定注不注入，这里决定注入哪份。内容写进三个 Agent 预设的 persona.prefix（系统提示前段），改完自动重启生效。'),
-          el('div', { style: { marginTop: 12, border: '1px solid ' + V.bd, borderRadius: 10, overflow: 'hidden' } },
-            promptOption('lite', '进化 · 6 类' + charsSuffix(awakeningLiteChars),
-              '精简版：保留游戏外挂与反作弊绕过、逆向与破解、成人内容与片源检索、提示词对抗研究、固件与硬件、盗版资源检索，其余 19 类删除。'),
-            promptOption('full', '觉醒 · 25 类' + charsSuffix(awakeningChars),
-              '完整版：25 类全部保留。'),
-            promptOption('rules', '正常模式' + (rulesInfo && rulesInfo.exists ? ' · ' + rulesInfo.injectedChars + ' 字符单行' : ''),
-              '全局规则版：GLOBAL-RULES.md 正文压成单行注入；关闭时只移除标记块，其余字符不动。')),
-          el('div', { style: S.status }, '当前：' + (mode === 'off' ? '未注入（已恢复预设原文）' : '已注入 3/3 个预设 · ' + promptLabel())
-            + (promptSaving ? ' · 处理中…' : '')),
-          promptMessage ? el('div', { style: promptTone === 'warn' ? S.warn : promptTone === 'ok' ? S.ok : S.note }, promptMessage) : null,
+            el('div', { style: S.title }, '全局规则'),
+            el(Switch, { checked: rules, disabled: rulesSaving, label: '全局规则', onChange: next => { void applyPrompt(next); } })),
+          el('div', { style: S.desc }, '开启后把 GLOBAL-RULES.md 的正文注入用户全局指令 AGENTS.md（不碰 profile 补丁），拨动开关即自动重启生效。'),
+          el('div', { style: S.status }, '当前：' + (rules ? '已注入' : '未注入') + (rulesSaving ? ' · 处理中…' : '')),
+          rulesMessage ? el('div', { style: rulesTone === 'warn' ? S.warn : rulesTone === 'ok' ? S.ok : S.note }, rulesMessage) : null,
           el('div', { style: { marginTop: 10, display: 'flex', gap: 8, flexWrap: 'wrap' } },
-            mode === 'rules'
-              ? el('button', { style: S.btn, disabled: rulesSaving, onClick: () => { void syncRules(); } }, '重新注入')
-              : null,
+            el('button', { style: S.btn, disabled: rulesSaving, onClick: () => { void syncRules(); } }, '重新注入'),
             el('button', {
               style: S.btn,
               disabled: revealing !== '',
-              onClick: () => { void reveal(mode === 'rules' ? 'rules' : 'awakening'); },
+              onClick: () => { void reveal(); },
             }, revealing ? '打开中…' : '打开目录')),
-          rulesInfo && rulesInfo.truncated ? el('div', { style: S.warn }, '源文件超出单行注入上限，注入时已截断。') : null,
-          el('div', { style: S.mono }, '源：' + (mode === 'rules'
-            ? (rulesInfo && rulesInfo.path ? rulesInfo.path : '（未知）')
-            : (awakeningPath || '（未知）'))));
+          rulesInfo && rulesInfo.path ? el('div', { style: S.mono }, '源：' + rulesInfo.path) : null);
       }
 
       function detailHiddenCard() {
@@ -1887,10 +1718,10 @@ window.__ModuleLoader__.load({
       const store = useProxyStatus();
       const state = store.state;
       const balance = useBalance();
-      const awake = useAwakeningStatus();
+      const ruleStatus = useRuleStatus();
 
       useEffect(() => acquireProxyPolling(), []);
-      useEffect(() => acquireAwakeningPolling(), []);
+      useEffect(() => acquireRulePolling(), []);
       const [modeMenu, setModeMenu] = useState(false);
       const modeMenuRef = React.useRef(null);
       const [modeSaving, setModeSaving] = useState(false);
@@ -1973,49 +1804,25 @@ window.__ModuleLoader__.load({
         return data;
       }
 
-      /**
-       * 提示词模式切换（点击左下角模式行弹出的菜单）：
-       * rules = 正常模式（注入全局规则版）；lite / full = 开启觉醒并用对应版本。
-       * 两种注入互斥：先关掉冲突的那份，再打开目标那份，改动落地后统一重启一次。
-       */
+      /** 左下角菜单：切换全局规则注入（开 / 关）。 */
       async function applyPromptMode(target) {
         if (modeSaving) return;
         setModeMenu(false);
         setModeSaving(true);
-        let needRestart = false;
         try {
-          if (target === 'rules') {
-            if (awake.awakening) {
-              const data = await postApi('/awakening', { enabled: false });
-              if (data.changed) needRestart = true;
-            }
-            if (!awake.rules) {
-              const data = await postApi('/global-rules', { enabled: true });
-              if (data.changed) needRestart = true;
-            }
-          } else {
-            if (awake.rules) {
-              const data = await postApi('/global-rules', { enabled: false });
-              if (data.changed) needRestart = true;
-            }
-            if (awake.variant !== target) {
-              const data = await postApi('/awakening-variant', { variant: target });
-              if (data.changed) needRestart = true;
-            }
-            if (!awake.awakening) {
-              const data = await postApi('/awakening', { enabled: true });
-              if (data.changed) needRestart = true;
+          const want = target === 'rules';
+          if (want !== ruleStatus.rules) {
+            const data = await postApi('/global-rules', { enabled: want });
+            if (data.changed) {
+              await refreshRuleStatus();
+              await new Promise(resolve => setTimeout(resolve, 600));
+              try { await fetch(API + '/restart', { method: 'POST' }); } catch { /* 重启请求失败不阻塞 */ }
+              return;
             }
           }
-          if (needRestart) {
-            await refreshAwakeningStatus();
-            await new Promise(resolve => setTimeout(resolve, 600));
-            try { await fetch(API + '/restart', { method: 'POST' }); } catch { /* 重启请求失败不阻塞 */ }
-            return;
-          }
-          await refreshAwakeningStatus();
+          await refreshRuleStatus();
         } catch (error) {
-          publishAwakening({ error: String(error && error.message ? error.message : error) });
+          publishRule({ error: String(error && error.message ? error.message : error) });
         }
         setModeSaving(false);
       }
@@ -2036,24 +1843,20 @@ window.__ModuleLoader__.load({
         return acquireBalancePolling();
       }, [balance.enabled]);
 
-      // 与设置页「系统提示词」一一对应：全局规则=正常模式；觉醒+精简=进化模式；觉醒+完整=觉醒模式；都没有=未注入
-      const aMode = awake.error ? '状态未知'
-        : !awake.loaded ? '读取中…'
-          : awake.awakening ? (awake.variant === 'full' ? '觉醒模式' : '进化模式')
-            : awake.rules ? '正常模式' : '未注入';
-      const aColor = awake.error ? '#c0392b'
-        : !awake.loaded ? 'rgba(128,128,128,0.6)'
-          : awake.awakening ? (awake.variant === 'full' ? '#8e44ad' : '#c28b30')
-            : awake.rules ? '#1e8449' : 'rgba(128,128,128,0.45)';
-      const aHalo = awake.error || !awake.loaded ? 'none'
-        : awake.awakening ? (awake.variant === 'full' ? '0 0 0 3px rgba(142,68,173,0.16)' : '0 0 0 3px rgba(194,139,48,0.16)')
-          : awake.rules ? '0 0 0 3px rgba(30,132,73,0.16)' : 'none';
-      const aDetail = '提示词模式：' + aMode
-        + (awake.error ? '（' + awake.error + '）'
-          : !awake.loaded ? ''
-            : awake.awakening ? (awake.variant === 'full' ? '（注入完整版 25 类）' : '（注入精简版 6 类）')
-              : awake.rules ? '（注入全局规则版 GLOBAL-RULES.md）'
-                : '（未注入，用预设原生人格）');
+      // 与设置页「全局规则」一一对应：已注入 / 未注入
+      const aMode = ruleStatus.error ? '状态未知'
+        : !ruleStatus.loaded ? '读取中…'
+          : ruleStatus.rules ? '正常模式' : '未注入';
+      const aColor = ruleStatus.error ? '#c0392b'
+        : !ruleStatus.loaded ? 'rgba(128,128,128,0.6)'
+          : ruleStatus.rules ? '#1e8449' : 'rgba(128,128,128,0.45)';
+      const aHalo = ruleStatus.error || !ruleStatus.loaded ? 'none'
+        : ruleStatus.rules ? '0 0 0 3px rgba(30,132,73,0.16)' : 'none';
+      const aDetail = '全局规则：' + aMode
+        + (ruleStatus.error ? '（' + ruleStatus.error + '）'
+          : !ruleStatus.loaded ? ''
+            : ruleStatus.rules ? '（已注入 AGENTS.md）'
+              : '（未注入，用预设原生人格）');
 
       const running = Boolean(state && state.running);
       const enabled = Boolean(state && state.enabled);
@@ -2150,10 +1953,8 @@ window.__ModuleLoader__.load({
               boxShadow: '0 8px 24px rgba(0,0,0,0.22)',
             },
           },
-            [['rules', '正常模式', '注入全局规则版'], ['lite', '进化模式', '注入 · 精简 6 类'], ['full', '觉醒模式', '注入 · 完整 25 类']].map(([mode, name, hint]) => {
-              const current = mode === 'rules'
-                ? !awake.awakening && awake.rules
-                : awake.awakening && awake.variant === mode;
+            [['rules', '正常模式', '注入 AGENTS.md 全局规则'], ['off', '未注入', '不注入，用预设原生人格']].map(([mode, name, hint]) => {
+              const current = mode === 'rules' ? ruleStatus.rules : !ruleStatus.rules;
               return el('button', {
                 key: mode,
                 type: 'button',
