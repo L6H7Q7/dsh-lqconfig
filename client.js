@@ -90,7 +90,7 @@ window.__ModuleLoader__.load({
         () => balanceSnapshot,
       );
     }
-    /* ---------------- 全局规则徽标：左下角最上方，已注入 / 未注入 ---------------- */
+    /* ---------------- AGENTS.md 入口：左下角最上方，点击直接打开编辑 ---------------- */
     let ruleSnapshot = { loaded: false, rules: false, error: '' };
     const ruleSubscribers = new Set();
     function publishRule(patch) {
@@ -1076,12 +1076,6 @@ window.__ModuleLoader__.load({
       const [message, setMessage] = useState('');
       const [tone, setTone] = useState('note');
 
-      const [rules, setRules] = useState(false);
-      const [rulesSaving, setRulesSaving] = useState(false);
-      const [rulesMessage, setRulesMessage] = useState('');
-      const [rulesTone, setRulesTone] = useState('note');
-      const [rulesInfo, setRulesInfo] = useState(null);
-      const [revealing, setRevealing] = useState('');
       // 名单编辑：'' = 没在输入；'folder' / 'program' = 哪个名单正在加一个格。
       const [extEditing, setExtEditing] = useState('');
       const [extDraft, setExtDraft] = useState({ folder: '', program: '' });
@@ -1179,20 +1173,12 @@ window.__ModuleLoader__.load({
           const data = await res.json();
           if (!data.ok) throw new Error(data.error || '读取失败');
           setHidden(!data.enabled);
-          setRules(Boolean(data.globalRules));
           setPatchPath(data.patchPath || '');
           setCookie({
             enabled: data.cookieAutoClean !== false,
             min: Number.isFinite(Number(data.cookieCleanMin)) ? Number(data.cookieCleanMin) : 30,
             keep: Number.isFinite(Number(data.cookieKeep)) ? Number(data.cookieKeep) : 2,
           });
-          try {
-            const infoRes = await fetch(API + '/global-rules', { cache: 'no-store' });
-            const info = await infoRes.json();
-            if (info.ok) setRulesInfo(info);
-          } catch {
-            // 规则源信息读不到不影响其它卡片
-          }
         } catch (error) {
           setMessage('读取失败：' + String(error && error.message ? error.message : error));
           setTone('warn');
@@ -1233,89 +1219,6 @@ window.__ModuleLoader__.load({
         void persist(next);
       }
 
-      async function persistRules(next) {
-        setRulesSaving(true);
-        setRulesMessage('');
-        try {
-          const res = await fetch(API + '/global-rules', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ enabled: next }),
-          });
-          const data = await res.json();
-          if (!data.ok) throw new Error(data.error || '保存失败');
-          setRules(Boolean(data.globalRules));
-          if (data.changed) {
-            await restartAt('rules');
-            return;
-          }
-          setRulesMessage('没有变化，无需重启。');
-          setRulesTone('note');
-          setRulesSaving(false);
-        } catch (error) {
-          setRules(!next);
-          setRulesMessage('保存失败：' + String(error && error.message ? error.message : error));
-          setRulesTone('warn');
-          setRulesSaving(false);
-        }
-      }
-
-      /**
-       * 提示词更新入口：在资源管理器里打开源文件所在目录并选中它。
-       * which: 'rules' → GLOBAL-RULES.md。
-       * 只定位不改内容，用户改完文本再拨开关或点「重新注入」。
-       */
-      async function reveal() {
-        setRevealing('rules');
-        setRulesMessage('');
-        try {
-          const res = await fetch(API + '/reveal', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ target: 'rules' }),
-          });
-          const data = await res.json();
-          if (!data.ok) throw new Error(data.error || '打开失败');
-          setRulesMessage('已在资源管理器中打开：' + data.dir + '（已选中 ' + (data.path || '').split(/[\\/]/).pop() + '）');
-          setRulesTone('ok');
-        } catch (error) {
-          setRulesMessage('打开目录失败：' + String(error && error.message ? error.message : error));
-          setRulesTone('warn');
-        }
-        setRevealing('');
-      }
-
-      function onToggleRules(event) {
-        const next = event.target.checked;
-        setRules(next);
-        void persistRules(next);
-      }
-
-      async function syncRules() {
-        setRulesSaving(true);
-        setRulesMessage('');
-        try {
-          const res = await fetch(API + '/global-rules/sync', { method: 'POST' });
-          const data = await res.json();
-          if (!data.ok) throw new Error(data.error || '重新注入失败');
-          setRules(Boolean(data.globalRules));
-          setRulesMessage(data.changed ? '已重新注入 AGENTS.md，正在重启…' : '源文件未变，AGENTS.md 已是最新。');
-          setRulesTone(data.changed ? 'note' : 'ok');
-          void refreshRuleStatus();
-          if (data.changed) {
-            await restartAt('rules');
-            return;
-          }
-          setRulesSaving(false);
-        } catch (error) {
-          setRulesMessage('重新注入失败：' + String(error && error.message ? error.message : error));
-          setRulesTone('warn');
-          setRulesSaving(false);
-        }
-      }
-
-      /* ---------- 全局规则：开 / 关两态 ---------- */
-
       async function postJson(path, body) {
         const res = await fetch(API + path, {
           method: 'POST',
@@ -1325,31 +1228,6 @@ window.__ModuleLoader__.load({
         const data = await res.json();
         if (!data || !data.ok) throw new Error((data && data.error) || ('HTTP ' + res.status));
         return data;
-      }
-
-      /** 目标态：true = 注入 AGENTS.md；false = 移除注入。 */
-      async function applyPrompt(next) {
-        if (rulesSaving || next === rules) return;
-        setRulesSaving(true);
-        setRulesMessage('');
-        setRulesTone('note');
-        try {
-          const r = await postJson('/global-rules', { enabled: next });
-          setRules(Boolean(r.globalRules));
-          void refreshRuleStatus();
-          if (r.changed) {
-            await restartAt('rules');
-            return;
-          }
-          setRulesMessage('已是最新状态，无需重启。');
-          setRulesTone('ok');
-        } catch (error) {
-          setRulesMessage('切换失败：' + String(error && error.message ? error.message : error));
-          setRulesTone('warn');
-          await load();
-          void refreshRuleStatus();
-        }
-        setRulesSaving(false);
       }
 
       async function toggleProxy(next) {
@@ -1379,11 +1257,11 @@ window.__ModuleLoader__.load({
         }
       }
 
-      /** which: 'api' | 'rules' —— 重启状态显示在触发它的那张卡片上 */
+      /** 重启状态显示在 API 通道卡片上 */
       async function restartAt(which) {
-        const setS = which === 'rules' ? setRulesSaving : setSaving;
-        const setM = which === 'rules' ? setRulesMessage : setMessage;
-        const setT = which === 'rules' ? setRulesTone : setTone;
+        const setS = setSaving;
+        const setM = setMessage;
+        const setT = setTone;
         setS(true);
         setM('正在重启，页面稍后会断开…');
         setT('note');
@@ -1452,14 +1330,6 @@ window.__ModuleLoader__.load({
       function renderList() {
         return el('div', { style: S.page },
           group([
-            {
-              name: '全局规则',
-              hint: rules ? '已注入 AGENTS.md' : '未注入',
-              checked: rules,
-              disabled: rulesSaving,
-              target: 'prompt',
-              onToggle: next => { void applyPrompt(next); },
-            },
             {
               name: '隐藏 API',
               hint: hidden ? '已隐藏' : '显示中',
@@ -1536,24 +1406,6 @@ window.__ModuleLoader__.load({
 
 
 
-      function detailPromptCard() {
-        return el('div', { style: S.card },
-          el('div', { style: S.head },
-            el('div', { style: S.title }, '全局规则'),
-            el(Switch, { checked: rules, disabled: rulesSaving, label: '全局规则', onChange: next => { void applyPrompt(next); } })),
-          el('div', { style: S.desc }, '开启后把 GLOBAL-RULES.md 的正文注入用户全局指令 AGENTS.md（不碰 profile 补丁），拨动开关即自动重启生效。'),
-          el('div', { style: S.status }, '当前：' + (rules ? '已注入' : '未注入') + (rulesSaving ? ' · 处理中…' : '')),
-          rulesMessage ? el('div', { style: rulesTone === 'warn' ? S.warn : rulesTone === 'ok' ? S.ok : S.note }, rulesMessage) : null,
-          el('div', { style: { marginTop: 10, display: 'flex', gap: 8, flexWrap: 'wrap' } },
-            el('button', { style: S.btn, disabled: rulesSaving, onClick: () => { void syncRules(); } }, '重新注入'),
-            el('button', {
-              style: S.btn,
-              disabled: revealing !== '',
-              onClick: () => { void reveal(); },
-            }, revealing ? '打开中…' : '打开目录')),
-          rulesInfo && rulesInfo.path ? el('div', { style: S.mono }, '源：' + rulesInfo.path) : null);
-      }
-
       function detailHiddenCard() {
         return el('div', { style: S.card },
           el('div', { style: S.head },
@@ -1612,8 +1464,7 @@ window.__ModuleLoader__.load({
 
       function renderDetail() {
         const body =
-          detail === 'prompt' ? detailPromptCard()
-            : detail === 'hidden' ? detailHiddenCard()
+          detail === 'hidden' ? detailHiddenCard()
               : detail === 'native' ? detailNativeCard()
                 : detail === 'force' ? detailForceCard()
                   : detail === 'cookie' ? el(CookieCleanCard, {})
