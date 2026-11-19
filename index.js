@@ -3,7 +3,7 @@
  *
  * 个人设置与系统文件打开：
  *   1. 开关 DeepSeek API 通道（llm-deepseek 这一行）——写 profiles/desktop/cordis.patch.yml，带备份
- *   2. 全局规则——把 GLOBAL-RULES.md 的正文注入用户全局指令 AGENTS.md（不碰 profile 补丁），带备份
+ *   2. AGENTS.md 入口——左下角点击用本机编辑器打开用户全局指令文件前段，直接编辑规则
  *   3. 重启应用（确认后由本进程拉起外部脚本：延时 → 结束进程 → 重新启动）
  *
  *   4. 打开资源管理器和程序——状态只写同目录 state.json，默认关闭，不需重启；
@@ -30,21 +30,8 @@ const BLOCK_END = '# <<< dsh-lqconfig';
 const ROW_ID = 'llm-deepseek';
 const ROW_NAME = '@deepseek-ai/dsh-llm-deepseek-api-key';
 
-/**
- * 全局规则 —— 把插件目录 GLOBAL-RULES.md 的正文注入用户全局指令 AGENTS.md。
- * 44.7.0 起禁止插件改写 profile 的 cordis.patch.yml；标记块保证开/关幂等：
- * 开 = 清旧块后追加到 AGENTS.md 末尾，关 = 只删块。
- */
-const RULES_FILE = fileURLToPath(new URL('./GLOBAL-RULES.md', import.meta.url));
-const RULES_START = '[[dsh-lqconfig:global-rules]]';
-const RULES_END = '[[/dsh-lqconfig:global-rules]]';
-/** 旧版 patch 注入块标记（仅用于清理历史残留） */
-const RULES_RE = / ?\[\[dsh-lqconfig:global-rules\]\][\s\S]*?\[\[\/dsh-lqconfig:global-rules\]\]/g;
-
+/** 用户全局指令文件；左下角入口与状态显示都看它（规则直接写在这里，不再由插件注入）。 */
 const AGENTS_FILE = path.join(dshHome(), 'AGENTS.md');
-const AGENTS_START = '<!-- dsh-lqconfig:global-rules -->';
-const AGENTS_END = '<!-- /dsh-lqconfig:global-rules -->';
-const AGENTS_RE = /<!-- dsh-lqconfig:global-rules -->[\s\S]*?<!-- \/dsh-lqconfig:global-rules -->/g;
 
 
 function dshHome() {
@@ -926,14 +913,9 @@ export async function readState() {
   const cookieSettings = await readCookieCleanupSettings();
   const exists = existsSync(file);
   const text = exists ? await fs.readFile(file, 'utf8') : '';
-  let agentsText = '';
-  try {
-    agentsText = await fs.readFile(AGENTS_FILE, 'utf8');
-  } catch { /* AGENTS.md 不存在视为未注入 */ }
   return {
     enabled: !text.includes(BLOCK_START),
-    globalRules: agentsText.includes(AGENTS_START),
-    rulesPath: RULES_FILE,
+    agentsExists: existsSync(AGENTS_FILE),
     agentsPath: AGENTS_FILE,
     ...(await readNativeSettings()),
     ...(await readExtLists()),
@@ -980,101 +962,11 @@ export async function writeEnabled(enabled) {
   return { changed: true, backup: bak };
 }
 
-/**
- * 读规则源文件正文（去 BOM、归一换行、去首尾空白）。
- * AGENTS.md 是原样多行注入，不再压成单行。
- */
-export async function readRulesText() {
-  const raw = await fs.readFile(RULES_FILE, 'utf8');
-  return raw.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').trim();
-}
-
-/** 规则源的元信息（设置页卡片用），文件缺失不抛错 */
-export async function readRulesInfo() {
-  try {
-    const raw = await fs.readFile(RULES_FILE, 'utf8');
-    const text = raw.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').trim();
-    return {
-      path: RULES_FILE,
-      exists: true,
-      sourceBytes: Buffer.byteLength(raw, 'utf8'),
-      sourceLines: text.split('\n').filter((line) => line.trim()).length,
-      injectedChars: text.length,
-      truncated: false,
-    };
-  } catch (error) {
-    if (error && error.code === 'ENOENT') {
-      return { path: RULES_FILE, exists: false, sourceBytes: 0, sourceLines: 0, injectedChars: 0, truncated: false };
-    }
-    throw error;
-  }
-}
-
-/** 开关「全局规则」：开 = 在 AGENTS.md 末尾追加标记块，关 = 精确移除标记块，其余内容不动。 */
-export async function writeGlobalRules(enabled) {
-  let text = '';
-  try {
-    text = await fs.readFile(AGENTS_FILE, 'utf8');
-  } catch (error) {
-    if (!error || error.code !== 'ENOENT') throw error;
-  }
-
-  const without = text.replace(AGENTS_RE, '').replace(/\s+$/, '');
-  let next;
-  if (enabled) {
-    const body = await readRulesText();
-    if (!body) throw new Error('规则源文件为空：' + RULES_FILE);
-    const block = AGENTS_START + '\n## 全局规则（lqconfig 注入）\n\n' + body + '\n' + AGENTS_END + '\n';
-    next = (without ? without + '\n\n' : '') + block;
-  } else {
-    next = without ? without + '\n' : '';
-  }
-
-  // 顺手清掉旧版写进 profile patch 的规则块（44.7.0 起不再允许插件改写 patch）
-  await stripLegacyPatchBlock();
-
-  if (next === text) return { changed: false, backup: null };
-
-  const bak = AGENTS_FILE + '.bak-lqconfig-' + stamp();
-  if (existsSync(AGENTS_FILE)) {
-    await fs.copyFile(AGENTS_FILE, bak);
-    await pruneBackups(AGENTS_FILE);
-  }
-  await fs.writeFile(AGENTS_FILE, next, 'utf8');
-  return { changed: true, backup: existsSync(bak) ? bak : null };
-}
-
-/** 清理 44.7.0 之前 lqconfig 写进 profile patch 的历史规则块，其余字符不动。 */
-async function stripLegacyPatchBlock() {
-  const file = patchPath();
-  if (!existsSync(file)) return;
-  const text = await fs.readFile(file, 'utf8');
-  if (!text.includes(RULES_START)) return;
-  const next = text.replace(RULES_RE, '').replace(/[ \t]+$/gm, '').replace(/\s+$/, '\n');
-  if (next === text) return;
-  await fs.writeFile(file, next, 'utf8');
-}
 
 
 
-/**
- * 提示词源文件的「更新入口」：在资源管理器中打开所在目录并选中源文件。
- * target = 'rules' → GLOBAL-RULES.md。
- * 只做定位，不改任何内容；改完文本后由用户自行拨开关或点「重新注入」。
- */
-const REVEAL_TARGETS = { rules: RULES_FILE };
 
-export async function revealPromptSource(target) {
-  if (!Object.prototype.hasOwnProperty.call(REVEAL_TARGETS, target)) {
-    throw new Error('target 只能是 rules');
-  }
-  const file = REVEAL_TARGETS[target];
-  if (!existsSync(file)) throw new Error('源文件不存在：' + file);
-  if (process.platform !== 'win32') throw new Error('当前平台不支持资源管理器定位：' + process.platform);
-  // explorer 的 /select 需整段作为一个参数；即使成功也可能返回退出码 1，故不校验退出码
-  spawn('explorer.exe', ['/select,' + file], { detached: true, stdio: 'ignore' }).unref();
-  return { target, path: file, dir: path.dirname(file) };
-}
+
 
 /** 找本机可用的文本编辑器：优先 VS Code，最后退回系统记事本。 */
 function findEditor() {
@@ -1355,34 +1247,6 @@ export function apply(ctx) {
               }
               const result = await writeEnabled(body.enabled);
               return sendJson(res, 200, { ok: true, ...result, ...(await readState()) });
-            }
-            if (req.method === 'GET' && route === '/api/global-rules') {
-              const info = await readRulesInfo();
-              let enabled = false;
-              try {
-                enabled = (await fs.readFile(AGENTS_FILE, 'utf8')).includes(AGENTS_START);
-              } catch { /* AGENTS.md 不存在视为未注入 */ }
-              return sendJson(res, 200, { ok: true, ...info, enabled });
-            }
-            if (req.method === 'POST' && route === '/api/global-rules') {
-              const body = await readBody(req);
-              if (typeof body.enabled !== 'boolean') {
-                return sendJson(res, 400, { ok: false, error: 'enabled 必须是布尔值' });
-              }
-              const result = await writeGlobalRules(body.enabled);
-              return sendJson(res, 200, { ok: true, ...result, ...(await readState()) });
-            }
-            if (req.method === 'POST' && route === '/api/global-rules/sync') {
-              const result = await writeGlobalRules(true);
-              return sendJson(res, 200, { ok: true, ...result, ...(await readState()) });
-            }
-            if (req.method === 'POST' && route === '/api/reveal') {
-              const body = await readBody(req);
-              try {
-                return sendJson(res, 200, { ok: true, ...(await revealPromptSource(body.target)) });
-              } catch (error) {
-                return sendJson(res, 400, { ok: false, error: String(error && error.message ? error.message : error) });
-              }
             }
             if (req.method === 'POST' && route === '/api/open-agents') {
               try {

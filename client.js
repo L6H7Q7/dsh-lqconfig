@@ -108,7 +108,7 @@ window.__ModuleLoader__.load({
         const response = await fetch(API + '/state', { cache: 'no-store' });
         const data = await response.json();
         if (!data || !data.ok) throw new Error((data && data.error) || ('HTTP ' + response.status));
-        publishRule({ loaded: true, rules: data.globalRules === true, error: '' });
+        publishRule({ loaded: true, rules: data.agentsExists === true, error: '' });
       } catch (error) {
         publishRule({ loaded: true, error: String(error && error.message ? error.message : error) });
       }
