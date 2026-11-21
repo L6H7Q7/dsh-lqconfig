@@ -57,14 +57,16 @@ const AIRPORTS = {
 const AUTO_AIRPORT = 'auto';
 const AUTO_LABEL = '自动（真实站验证）';
 
-/** 自动模式的真实可达验证：目标站与超时（10 秒，避免瞬时抖动把能用的地区误判成不可用） */
+/** 自动模式的真实可达验证：目标站与分级超时 */
 const VERIFY_TARGET = 'https://www.youtube.com/generate_204';
-const VERIFY_TIMEOUT = 10000;
-/** 整组快速测速：只用来给候选排序；2.5 秒没结果的节点记为「无延迟数据」，不算不可用 */
-const HEALTHCHECK_TIMEOUT_MS = 2500;
-/** 每个偏好地区最多验证几个候选 */
-const VERIFY_PER_REGION = 4;
-/** 无延迟数据节点的重试间隔：第一次真实访问失败后隔一会儿再给一次机会 */
+/** 测速已经证明很快的节点：5 秒足够，第一次失败隔一会儿再试一次 */
+const VERIFY_TIMEOUT_FAST_MS = 5000;
+/** 测速没出结果的节点（可能只是抖动）：给足 10 秒兜底，只试一次 */
+const VERIFY_TIMEOUT_SLOW_MS = 10000;
+/** 每个偏好地区：先验证几个「测速有结果」的节点，全失败后再验证几个「没测出结果」的节点 */
+const VERIFY_ALIVE_PER_REGION = 2;
+const VERIFY_DEAD_PER_REGION = 2;
+/** 失败重试间隔：第一次真实访问失败后隔一会儿再给一次机会 */
 const VERIFY_RETRY_DELAY_MS = 1200;
 /** 单个地区的验证总预算，只防极端情况死循环；正常远低于此值 */
 const REGION_VERIFY_BUDGET_MS = 80000;
@@ -575,9 +577,13 @@ async function providerNodes(settings) {
     .filter((item) => !isInfoNode(item.name));
 }
 
-async function triggerHealthCheck(settings, timeoutMs = HEALTHCHECK_TIMEOUT_MS) {
+/**
+ * 让内核把整组节点重新测一遍（一次并发测全部，接口不支持只测某几个）。
+ * 实测这个接口的 timeout 参数不生效、固定约 10 秒，所以不传；结果用来排序。
+ */
+async function triggerHealthCheck(settings) {
   try {
-    await api(settings, '/providers/proxies/zhuiyun/healthcheck?url=' + encodeURIComponent(DELAY_TARGET) + '&timeout=' + timeoutMs);
+    await api(settings, '/providers/proxies/zhuiyun/healthcheck?url=' + encodeURIComponent(DELAY_TARGET));
   } catch { /* 单点失败不影响后续读取 */ }
 }
 
@@ -654,7 +660,7 @@ export function probeThroughProxy(port, targetUrl, timeoutMs) {
 }
 
 /** 自动模式：当前节点完整访问一次目标站，返回 { ok, elapsed }（毫秒，含 CONNECT+TLS+请求） */
-async function verifyThroughProxy(settings, timeoutMs = VERIFY_TIMEOUT) {
+async function verifyThroughProxy(settings, timeoutMs = VERIFY_TIMEOUT_FAST_MS) {
   const started = Date.now();
   const code = await probeThroughProxy(settings.port, VERIFY_TARGET, timeoutMs);
   return { ok: code >= 200 && code < 400, elapsed: Date.now() - started };
@@ -679,6 +685,19 @@ async function waitForProviderNodes(settings) {
   return nodes;
 }
 
+/**
+ * 把候选切过去真实访问一次目标站。失败时（retry 为 true）隔一会儿再给一次机会，
+ * 减少瞬时抖动误判；对「测速都没出结果」的节点只试一次，避免死等。
+ */
+async function verifyCandidate(settings, candidate, region, timeoutMs, retry) {
+  await switchGroup(settings, candidate, region, { verified: false });
+  const first = await verifyThroughProxy(settings, timeoutMs);
+  if (first.ok || retry !== true) return first;
+  await sleep(VERIFY_RETRY_DELAY_MS);
+  await switchGroup(settings, candidate, region, { verified: false });
+  return await verifyThroughProxy(settings, timeoutMs);
+}
+
 export async function pickAndSwitch(settingsOverride) {
   const settings = settingsOverride || await readSettings();
   const order = settings.regions.length > 0 ? settings.regions : [null];
@@ -686,9 +705,9 @@ export async function pickAndSwitch(settingsOverride) {
   let nodes = await waitForProviderNodes(settings);
   if (nodes.length === 0) throw new Error('没有可用节点');
 
-  // 整组只做快速测速，给候选排序。2.5 秒没测出延迟的节点记为「无延迟数据」，
-  // 不是不可用 —— 地区能不能用，只由后面的真实访问判定，避免瞬时抖动就切到下一个地区。
-  await triggerHealthCheck(settings, HEALTHCHECK_TIMEOUT_MS);
+  // 每次都重新测一遍全组（内核一次并发测全部，固定约 10 秒），保证用的是当前时刻的延迟，
+  // 不依赖后台每 5 分钟才更新一次的旧数据。
+  await triggerHealthCheck(settings);
   for (let attempt = 0; attempt < 2; attempt += 1) {
     await sleep(900);
     nodes = await providerNodes(settings);
@@ -707,33 +726,31 @@ export async function pickAndSwitch(settingsOverride) {
     }
   }
 
-  // 自动模式：按偏好地区顺序，逐个把候选切过去真实访问 YouTube；
-  // 第一个有节点通过的地区就用，前面地区全部真访问失败才轮到下一个。
+  // 自动模式：按偏好地区顺序。先验证「测速有结果」的活节点（5 秒超时，失败重试一次）；
+  // 活节点全部失败后，才用长超时兜底验证「没测出结果」的节点（10 秒，只试一次），
+  // 防止瞬时抖动把能用的地区误判成不可用。某地区真访问全部失败，才轮到下一个地区。
   for (const region of order) {
     const pool = poolOf(region);
     if (pool.length === 0) continue;
 
     const ranked = rankByDelay(pool);
-    const delayed = ranked.filter((node) => node.alive && typeof node.delay === 'number' && node.delay > 0);
-    const undelayed = ranked.filter((node) => !delayed.includes(node));
-    // 有延迟数据的按延迟排前面（最多验 3 个），没数据的不是坏了、只是慢，排在后面照样给机会
-    const candidates = [...delayed.slice(0, 3), ...undelayed].slice(0, VERIFY_PER_REGION);
-    if (candidates.length === 0) continue;
+    const alive = ranked.filter((node) => node.alive && typeof node.delay === 'number' && node.delay > 0);
+    const dead = ranked.filter((node) => !alive.includes(node));
 
     let best = null;
     const deadline = Date.now() + REGION_VERIFY_BUDGET_MS;
-    for (const candidate of candidates) {
+
+    for (const candidate of alive.slice(0, VERIFY_ALIVE_PER_REGION)) {
       if (Date.now() > deadline) break;
-      // 每个候选最多给两次机会：第一次失败隔一会儿再试，减少瞬时抖动误判
-      for (let attempt = 0; attempt < 2; attempt += 1) {
+      const probe = await verifyCandidate(settings, candidate, region, VERIFY_TIMEOUT_FAST_MS, true);
+      if (probe.ok && (!best || probe.elapsed < best.elapsed)) best = { candidate, elapsed: probe.elapsed };
+    }
+    // 活节点一个都没通过，才用长超时兜底没测出结果的节点
+    if (!best) {
+      for (const candidate of dead.slice(0, VERIFY_DEAD_PER_REGION)) {
         if (Date.now() > deadline) break;
-        await switchGroup(settings, candidate, region, { verified: false });
-        const probe = await verifyThroughProxy(settings);
-        if (probe.ok) {
-          if (!best || probe.elapsed < best.elapsed) best = { candidate, elapsed: probe.elapsed };
-          break;
-        }
-        if (attempt === 0) await sleep(VERIFY_RETRY_DELAY_MS);
+        const probe = await verifyCandidate(settings, candidate, region, VERIFY_TIMEOUT_SLOW_MS, false);
+        if (probe.ok && (!best || probe.elapsed < best.elapsed)) best = { candidate, elapsed: probe.elapsed };
       }
     }
     if (best) {
