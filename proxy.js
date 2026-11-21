@@ -60,7 +60,14 @@ const AUTO_LABEL = '自动（真实站验证）';
 /** 自动模式的真实可达验证：目标站与超时（10 秒，避免瞬时抖动把能用的地区误判成不可用） */
 const VERIFY_TARGET = 'https://www.youtube.com/generate_204';
 const VERIFY_TIMEOUT = 10000;
-const VERIFY_CANDIDATES = 5;
+/** 整组快速测速：只用来给候选排序；2.5 秒没结果的节点记为「无延迟数据」，不算不可用 */
+const HEALTHCHECK_TIMEOUT_MS = 2500;
+/** 每个偏好地区最多验证几个候选 */
+const VERIFY_PER_REGION = 4;
+/** 无延迟数据节点的重试间隔：第一次真实访问失败后隔一会儿再给一次机会 */
+const VERIFY_RETRY_DELAY_MS = 1200;
+/** 单个地区的验证总预算，只防极端情况死循环；正常远低于此值 */
+const REGION_VERIFY_BUDGET_MS = 80000;
 
 /** 地区词表：匹配时按长度倒序，保证「印度尼西亚」先于「印度」命中 */
 const REGION_WORDS = [
@@ -568,9 +575,9 @@ async function providerNodes(settings) {
     .filter((item) => !isInfoNode(item.name));
 }
 
-async function triggerHealthCheck(settings) {
+async function triggerHealthCheck(settings, timeoutMs = HEALTHCHECK_TIMEOUT_MS) {
   try {
-    await api(settings, '/providers/proxies/zhuiyun/healthcheck?url=' + encodeURIComponent(DELAY_TARGET) + '&timeout=6000');
+    await api(settings, '/providers/proxies/zhuiyun/healthcheck?url=' + encodeURIComponent(DELAY_TARGET) + '&timeout=' + timeoutMs);
   } catch { /* 单点失败不影响后续读取 */ }
 }
 
@@ -647,57 +654,86 @@ export function probeThroughProxy(port, targetUrl, timeoutMs) {
 }
 
 /** 自动模式：当前节点完整访问一次目标站，返回 { ok, elapsed }（毫秒，含 CONNECT+TLS+请求） */
-async function verifyThroughProxy(settings) {
+async function verifyThroughProxy(settings, timeoutMs = VERIFY_TIMEOUT) {
   const started = Date.now();
-  const code = await probeThroughProxy(settings.port, VERIFY_TARGET, VERIFY_TIMEOUT);
+  const code = await probeThroughProxy(settings.port, VERIFY_TARGET, timeoutMs);
   return { ok: code >= 200 && code < 400, elapsed: Date.now() - started };
+}
+
+/** 按延迟升序排；没测出延迟的排到最后（不代表不可用） */
+function rankByDelay(pool) {
+  return [...pool].sort((a, b) => {
+    const aDelay = typeof a.delay === 'number' && a.delay > 0 ? a.delay : Number.MAX_SAFE_INTEGER;
+    const bDelay = typeof b.delay === 'number' && b.delay > 0 ? b.delay : Number.MAX_SAFE_INTEGER;
+    return aDelay - bDelay;
+  });
+}
+
+/** 等内核把 provider 节点列出来；内核刚启动时可能还读不到 */
+async function waitForProviderNodes(settings) {
+  let nodes = [];
+  for (let attempt = 0; attempt < 3 && nodes.length === 0; attempt += 1) {
+    if (attempt > 0) await sleep(1200);
+    try { nodes = await providerNodes(settings); } catch { nodes = []; }
+  }
+  return nodes;
 }
 
 export async function pickAndSwitch(settingsOverride) {
   const settings = settingsOverride || await readSettings();
   const order = settings.regions.length > 0 ? settings.regions : [null];
 
-  let nodes = [];
-  for (let attempt = 0; attempt < 3 && nodes.length === 0; attempt += 1) {
-    if (attempt > 0) await sleep(1200);
-    nodes = await providerNodes(settings);
-  }
-  await triggerHealthCheck(settings);
-  for (let attempt = 0; attempt < 4; attempt += 1) {
-    await sleep(1200);
+  let nodes = await waitForProviderNodes(settings);
+  if (nodes.length === 0) throw new Error('没有可用节点');
+
+  // 整组只做快速测速，给候选排序。2.5 秒没测出延迟的节点记为「无延迟数据」，
+  // 不是不可用 —— 地区能不能用，只由后面的真实访问判定，避免瞬时抖动就切到下一个地区。
+  await triggerHealthCheck(settings, HEALTHCHECK_TIMEOUT_MS);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    await sleep(900);
     nodes = await providerNodes(settings);
     if (nodes.some((node) => node.alive && typeof node.delay === 'number' && node.delay > 0)) break;
   }
+  if (nodes.length === 0) throw new Error('没有可用节点');
 
-  const usable = nodes.filter((node) => node.alive && typeof node.delay === 'number' && node.delay > 0);
-  if (usable.length === 0) throw new Error('健康检查后没有可用节点');
+  const poolOf = (region) => (region ? nodes.filter((node) => regionOf(node.name) === region) : nodes);
 
-  /** 按偏好地区分桶：地区优先，桶内按延迟升序；偏好地区全无节点时回退全部节点 */
-  const buckets = [];
-  for (const region of order) {
-    const pool = region ? usable.filter((node) => regionOf(node.name) === region) : usable;
-    if (pool.length === 0) continue;
-    buckets.push({ region, pool: [...pool].sort((a, b) => a.delay - b.delay) });
-  }
-  if (settings.regions.length > 0 && buckets.length === 0) {
-    buckets.push({ region: null, pool: [...usable].sort((a, b) => a.delay - b.delay) });
-  }
-  if (buckets.length === 0) throw new Error('健康检查后没有可用节点');
-
+  // 指定机场时不做真实可达验证，直接取该地区延迟最低的节点
   if (settings.airport !== AUTO_AIRPORT) {
-    const { region, pool } = buckets[0];
-    return await switchGroup(settings, pool[0], region);
+    for (const region of order) {
+      const pool = poolOf(region);
+      if (pool.length === 0) continue;
+      return await switchGroup(settings, rankByDelay(pool)[0], region);
+    }
   }
 
-  // 自动模式：按地区优先级，对最快 5 个候选完整测一次 YouTube，
-  // 选「通且完整请求耗时最低」的；某桶全不通再试下一个桶
-  for (const { region, pool } of buckets) {
+  // 自动模式：按偏好地区顺序，逐个把候选切过去真实访问 YouTube；
+  // 第一个有节点通过的地区就用，前面地区全部真访问失败才轮到下一个。
+  for (const region of order) {
+    const pool = poolOf(region);
+    if (pool.length === 0) continue;
+
+    const ranked = rankByDelay(pool);
+    const delayed = ranked.filter((node) => node.alive && typeof node.delay === 'number' && node.delay > 0);
+    const undelayed = ranked.filter((node) => !delayed.includes(node));
+    // 有延迟数据的按延迟排前面（最多验 3 个），没数据的不是坏了、只是慢，排在后面照样给机会
+    const candidates = [...delayed.slice(0, 3), ...undelayed].slice(0, VERIFY_PER_REGION);
+    if (candidates.length === 0) continue;
+
     let best = null;
-    for (const candidate of pool.slice(0, VERIFY_CANDIDATES)) {
-      await switchGroup(settings, candidate, region, { verified: false });
-      const probe = await verifyThroughProxy(settings);
-      if (probe.ok && (!best || probe.elapsed < best.elapsed)) {
-        best = { candidate, elapsed: probe.elapsed };
+    const deadline = Date.now() + REGION_VERIFY_BUDGET_MS;
+    for (const candidate of candidates) {
+      if (Date.now() > deadline) break;
+      // 每个候选最多给两次机会：第一次失败隔一会儿再试，减少瞬时抖动误判
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        if (Date.now() > deadline) break;
+        await switchGroup(settings, candidate, region, { verified: false });
+        const probe = await verifyThroughProxy(settings);
+        if (probe.ok) {
+          if (!best || probe.elapsed < best.elapsed) best = { candidate, elapsed: probe.elapsed };
+          break;
+        }
+        if (attempt === 0) await sleep(VERIFY_RETRY_DELAY_MS);
       }
     }
     if (best) {
@@ -707,9 +743,12 @@ export async function pickAndSwitch(settingsOverride) {
       return { ...picked, verified: true, verifyTarget: VERIFY_TARGET, verifyMs: best.elapsed };
     }
   }
-  // 所有候选都没通过真实站验证：退回延迟选法，保证代理仍可用
-  const { region, pool } = buckets[0];
-  const fallback = await switchGroup(settings, pool[0], region, { verified: false, verifyFallback: true });
+
+  // 所有偏好地区都没通过真实访问：退回延迟最低的节点，保证代理仍能工作
+  const fallbackPool = order.map(poolOf).find((pool) => pool.length > 0) || nodes;
+  const fallback = await switchGroup(settings, rankByDelay(fallbackPool)[0], order[0] || null, {
+    verified: false, verifyFallback: true, verifyTarget: VERIFY_TARGET,
+  });
   return { ...fallback, verified: false, verifyFallback: true, verifyTarget: VERIFY_TARGET };
 }
 
