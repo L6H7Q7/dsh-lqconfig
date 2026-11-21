@@ -57,9 +57,9 @@ const AIRPORTS = {
 const AUTO_AIRPORT = 'auto';
 const AUTO_LABEL = '自动（真实站验证）';
 
-/** 自动模式的真实可达验证：目标站与超时 */
+/** 自动模式的真实可达验证：目标站与超时（10 秒，避免瞬时抖动把能用的地区误判成不可用） */
 const VERIFY_TARGET = 'https://www.youtube.com/generate_204';
-const VERIFY_TIMEOUT = 6000;
+const VERIFY_TIMEOUT = 10000;
 const VERIFY_CANDIDATES = 5;
 
 /** 地区词表：匹配时按长度倒序，保证「印度尼西亚」先于「印度」命中 */
