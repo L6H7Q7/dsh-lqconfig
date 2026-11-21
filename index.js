@@ -103,6 +103,28 @@ async function measureYtDelay(force) {
   return data;
 }
 
+/**
+ * 最近一次「内核在跑 + 境外真能连上」的体检快照，只由宿主侧定时器写入。
+ * 状态接口原样返回给左下角徽标：ok === null 表示还没测过（沿用旧判断），
+ * ok === false 才判「连不通」，避免启动瞬间误闪黄灯。
+ */
+let proxyHealth = { at: 0, running: false, ok: null, delay: null };
+const HEALTH_TICK_MS = 60 * 1000;
+const HEALTH_FIRST_DELAY_MS = 15 * 1000;
+
+async function probeHealth() {
+  try {
+    const data = await measureYtDelay(true);
+    proxyHealth = {
+      at: data.at || Date.now(),
+      running: Boolean(data.running),
+      ok: Boolean(data.ok),
+      delay: data.delay,
+    };
+  } catch { /* 体检失败保留上一次结果，不打断任何调用方 */ }
+  return proxyHealth;
+}
+
 function exePath() {
   return process.env.DSH_DESKTOP_EXE || 'D:\\AI\\Agent\\DeepSeek Harness\\DeepSeek Harness.exe';
 }
@@ -1172,6 +1194,24 @@ export function apply(ctx) {
     if (warmupTimer !== null) { clearTimeout(warmupTimer); warmupTimer = null; }
   }, 'dsh-lqconfig: proxy warmup');
 
+  // 状态文件心跳：改端口、定时刷新、异常重启内核等任何路径漏写，都在 30 秒内自动纠正，
+  // 保证 proxy-url.ps1 读到的永远是当前真实地址（端口以下发文件为准）。
+  const endpointTimer = setInterval(() => { void syncProxyEndpoint().catch(() => {}); }, 30 * 1000);
+  ctx.effect(() => () => clearInterval(endpointTimer), 'dsh-lqconfig: proxy endpoint heartbeat');
+
+  // 代理体检：首次 15 秒后测一次，之后每 60 秒一次；结果给状态接口与左下角徽标用
+  let healthDisposed = false;
+  let healthFirstTimer = setTimeout(() => {
+    healthFirstTimer = null;
+    void probeHealth();
+  }, HEALTH_FIRST_DELAY_MS);
+  const healthTimer = setInterval(() => { if (!healthDisposed) void probeHealth(); }, HEALTH_TICK_MS);
+  ctx.effect(() => () => {
+    healthDisposed = true;
+    if (healthFirstTimer !== null) { clearTimeout(healthFirstTimer); healthFirstTimer = null; }
+    clearInterval(healthTimer);
+  }, 'dsh-lqconfig: proxy health probe');
+
   // 定时刷新订阅：每 10 分钟检查一次，只有超过 refreshMinutes 才真正刷新并重启内核
   // （看门狗有 8 秒宽限期，内核重启不会被误判成「死掉」）
   const REFRESH_TICK_MS = 10 * 60 * 1000;
@@ -1302,6 +1342,7 @@ export function apply(ctx) {
                 return sendJson(res, 200, {
                   ok: true,
                   ...(await proxy.status()),
+                  health: proxyHealth,
                   systemProxy: sysproxy.getCachedSystemProxy(),
                   warmupSeconds: settings.warmupSeconds,
                   airports: proxy.airportList(),
@@ -1346,20 +1387,33 @@ export function apply(ctx) {
                   }
                   patch.airport = body.airport;
                 }
+                const before = await proxy.readSettings();
+                const wasRunning = (await proxy.status()).running;
                 const settings = await proxy.writeSettings(patch);
                 if (settings.enabled === false) await proxy.stop();
+                // 端口变了内核不会自己搬家：原来在跑就按新端口重启一次，并刷新状态文件，
+                // 避免「设置已保存、界面显示未运行、脚本读到空地址」的假故障。
+                let portRestarted = false;
+                if (settings.enabled !== false && settings.url && before.port !== settings.port && wasRunning) {
+                  try { await proxy.ensure(); portRestarted = true; } catch (error) {
+                    try { ctx.logger?.warn?.('[dsh-lqconfig] 端口变更后重启内核失败：' + (error && error.message ? error.message : error)); } catch { /* 忽略 */ }
+                  }
+                }
                 await syncProxyEndpoint();
-                return sendJson(res, 200, { ok: true, ...(await proxy.status()) });
+                if (portRestarted) void probeHealth();
+                return sendJson(res, 200, { ok: true, portRestarted, ...(await proxy.status()) });
               }
               if (req.method === 'POST' && action === 'ensure') {
                 const body = await readBody(req);
                 const ensured = await proxy.ensure(body && body.force === true);
                 await syncProxyEndpoint();
+                void probeHealth();
                 return sendJson(res, 200, { ok: true, ...ensured });
               }
               if (req.method === 'POST' && action === 'stop') {
                 const stopped = await proxy.stop();
                 await syncProxyEndpoint();
+                void probeHealth();
                 return sendJson(res, 200, { ok: true, ...stopped });
               }
               if (req.method === 'GET' && action === 'system-proxy') {

@@ -294,6 +294,16 @@ window.__ModuleLoader__.load({
       return Math.floor(hours / 24) + ' 天 ' + (hours % 24) + ' 小时';
     }
 
+    /**
+     * 体检结果解读：只有「内核在跑 + 最近测过 + 明确失败」才算连不通。
+     * 还没测（ok 为 null）时沿用旧判断，避免启动瞬间误闪黄灯。
+     */
+    function proxyHealthVerdict(state) {
+      const health = state && state.health ? state.health : null;
+      const unreachable = Boolean(state && state.running && health && health.ok === false && health.at);
+      return { health, unreachable };
+    }
+
     /* 颜色统一走宿主主题令牌，深浅色自动适配；令牌缺失时用与原样式接近的兜底值 */
     const V = {
       bd: 'var(--dsw-alias-border-l1, rgba(128,128,128,0.24))',
@@ -889,9 +899,10 @@ window.__ModuleLoader__.load({
         setBusy('tuning');
         setMessage('');
         try {
-          await call('/proxy/set', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ port, refreshMinutes: refresh, warmupSeconds: warmup }) });
+          const saved = await call('/proxy/set', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ port, refreshMinutes: refresh, warmupSeconds: warmup }) });
           setTone('ok');
-          setMessage('已保存：端口 ' + port + '，订阅刷新 ' + refresh + ' 分钟，启动延迟 ' + warmup + ' 秒');
+          setMessage('已保存：端口 ' + port + '，订阅刷新 ' + refresh + ' 分钟，启动延迟 ' + warmup + ' 秒'
+            + (saved && saved.portRestarted ? '；端口已变更，内核已按新端口重启' : ''));
           await load();
         } catch (error) {
           setTone('warn');
@@ -964,9 +975,10 @@ window.__ModuleLoader__.load({
             style: { width: 80, padding: '5px 8px', borderRadius: 8, border: '1px solid rgba(128,128,128,0.35)', background: 'transparent', color: 'inherit', fontSize: 13 },
           }),
           el('button', { style: S.btn, onClick: () => { void saveTuning(); } }, '保存'),
-          el('span', { style: S.note }, '改端口要关开关重开才生效；启动延迟 = DSH 启动后多久拉起内核并开系统代理（下次重启生效）')),
+          el('span', { style: S.note }, '改端口会自动重启内核（几秒内生效）；启动延迟 = DSH 启动后多久拉起内核并开系统代理（下次重启生效）')),
         el('div', { style: S.status },
           '状态：' + (state.running ? '运行中' : '未运行')
+          + (state.running && state.health && state.health.ok === false ? ' · 境外连不通' : '')
           + (airportLabel ? ' · ' + airportLabel : '')
           + (state.running && state.current ? ' · ' + state.current : '')
           + (state.delay ? ' · ' + state.delay + ' ms' : '')
@@ -1278,7 +1290,10 @@ window.__ModuleLoader__.load({
 
       function proxyHint() {
         const st = proxyStore.state || {};
-        if (st.running) return '运行中' + (st.delay ? ' · ' + st.delay + ' ms' : '');
+        if (st.running) {
+          const bad = Boolean(st.health && st.health.ok === false && st.health.at);
+          return (bad ? '连不通' : '运行中') + (st.delay ? ' · ' + st.delay + ' ms' : '');
+        }
         if (st.enabled) return '已授权 · 未启动';
         return '未启用';
       }
@@ -1658,7 +1673,10 @@ window.__ModuleLoader__.load({
 
       const running = Boolean(state && state.running);
       const enabled = Boolean(state && state.enabled);
-      const color = store.error ? '#c0392b' : running ? '#1e8449' : enabled ? '#c28b30' : 'rgba(128,128,128,0.6)';
+      const healthVerdict = proxyHealthVerdict(state);
+      const color = store.error ? '#c0392b'
+        : running ? (healthVerdict.unreachable ? '#c28b30' : '#1e8449')
+          : enabled ? '#c28b30' : 'rgba(128,128,128,0.6)';
       // ---- 系统代理开关（左下角节点右侧按钮）：只切系统代理，不动内核，可秒开秒关 ----
       const sysProxyState = state && state.systemProxy ? state.systemProxy : null;
       const sysProxyKnown = Boolean(sysProxyState && typeof sysProxyState.enabled === 'boolean');
@@ -1682,7 +1700,7 @@ window.__ModuleLoader__.load({
       }
       const label = store.error ? '代理状态未知'
         : !state ? '读取中…'
-          : running ? (state.current || '代理运行中')
+          : running ? (healthVerdict.unreachable ? '连不通' : (state.current || '代理运行中'))
             : enabled ? '内核未启动'
               : '代理已关闭';
       const ytLabel = ytDelay.loading ? '…'
@@ -1696,7 +1714,9 @@ window.__ModuleLoader__.load({
           : '#c0392b';
       const detail = '代理：' + label
         + (state && state.delay ? '（' + state.delay + 'ms）' : '')
-        + (state && state.port ? '（端口 ' + state.port + '）' : '');
+        + (state && state.port ? '（端口 ' + state.port + '）' : '')
+        + (healthVerdict.unreachable && healthVerdict.health.at
+          ? '｜体检：境外连不通（' + timeAgo(healthVerdict.health.at) + ' 测得）' : '');
 
       const bData = balance.data;
       const bPeak = Boolean(bData && bData.tier === 'peak');
@@ -1864,6 +1884,12 @@ window.__ModuleLoader__.load({
         ['端口', state && state.port ? String(state.port) : '—'],
         ['当前节点', state && state.current ? state.current : '—'],
         ['延迟', state && state.delay ? state.delay + ' ms' : '—'],
+        ['体检', state && state.health && state.health.at
+          ? (state.health.ok === true
+            ? '境外连通正常' + (state.health.delay ? ' · ' + state.health.delay + ' ms' : '')
+            : state.health.ok === false ? '境外连不通' : '内核未运行，未检测')
+            + ' · ' + timeAgo(state.health.at) + '测得'
+          : '待首次检测'],
         ['已运行', running && state.startedAt ? durationText(Date.now() - state.startedAt) : '—'],
         ['偏好', state && state.regions && state.regions.length ? state.regions.join(' → ') : '未设置（全部节点取最低）'],
         ['订阅更新', state && state.providerUpdatedAt ? timeAgo(state.providerUpdatedAt) : '未拉取'],
@@ -2165,16 +2191,23 @@ window.__ModuleLoader__.load({
       if (!state && !store.error) return null;
       const running = Boolean(state && state.running);
       const enabled = Boolean(state && state.enabled);
+      const healthVerdict = proxyHealthVerdict(state);
       const failed = Boolean(store.error) || (running && !state.current);
-      const dot = failed ? '🔴' : running ? '🟢' : '🟡';
-      const text = failed ? '故障' : running ? '代理中' : '未代理';
+      const unreachable = Boolean(!failed && running && healthVerdict.unreachable);
+      const dot = failed ? '🔴' : unreachable ? '🟡' : running ? '🟢' : '🟡';
+      const text = failed ? '故障' : unreachable ? '连不通' : running ? '代理中' : '未代理';
       const detail = failed
         ? (store.error || '内核在跑，但没读到当前节点')
-        : running
-          ? '节点 ' + (state.current || '—')
-            + (state.delay ? ' · ' + state.delay + ' ms' : '')
-            + (state.port ? ' · 端口 ' + state.port : '')
-          : enabled ? '开关已授权，内核还没启动（按需拉起）' : '代理开关已关闭';
+        : unreachable
+          ? '内核在跑，但最近一次境外连通检测失败'
+            + (healthVerdict.health.at ? '（' + timeAgo(healthVerdict.health.at) + ' 测得）' : '')
+          : running
+            ? '节点 ' + (state.current || '—')
+              + (state.delay ? ' · ' + state.delay + ' ms' : '')
+              + (state.port ? ' · 端口 ' + state.port : '')
+              + (healthVerdict.health && healthVerdict.health.ok === true && healthVerdict.health.at
+                ? ' · 境外正常' : '')
+            : enabled ? '开关已授权，内核还没启动（按需拉起）' : '代理开关已关闭';
 
       return el('button', {
         type: 'button',
