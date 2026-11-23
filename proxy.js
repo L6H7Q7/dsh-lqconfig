@@ -698,9 +698,11 @@ async function verifyCandidate(settings, candidate, region, timeoutMs, retry) {
   return await verifyThroughProxy(settings, timeoutMs);
 }
 
-export async function pickAndSwitch(settingsOverride) {
+export async function pickAndSwitch(settingsOverride, options) {
   const settings = settingsOverride || await readSettings();
   const order = settings.regions.length > 0 ? settings.regions : [null];
+  // 自动故障转移用：只允许在用户勾选的偏好地区里换，不跨到未勾选的地区
+  const strictRegions = Boolean(options && options.strictRegions);
 
   let nodes = await waitForProviderNodes(settings);
   if (nodes.length === 0) throw new Error('没有可用节点');
@@ -761,7 +763,16 @@ export async function pickAndSwitch(settingsOverride) {
     }
   }
 
-  // 所有偏好地区都没通过真实访问：退回延迟最低的节点，保证代理仍能工作
+  // 所有偏好地区都没通过真实访问。
+  // 严格模式（自动故障转移）只认偏好地区：宁可不换也不跨地区，交给调用方去冷却重试。
+  if (strictRegions) {
+    const names = order.filter(Boolean);
+    throw new Error(names.length > 0
+      ? '偏好地区（' + names.join('、') + '）当前没有可用节点'
+      : '当前没有可用节点');
+  }
+
+  // 非严格模式（手动启动 / ensure）：退回延迟最低的节点，保证代理仍能工作
   const fallbackPool = order.map(poolOf).find((pool) => pool.length > 0) || nodes;
   const fallback = await switchGroup(settings, rankByDelay(fallbackPool)[0], order[0] || null, {
     verified: false, verifyFallback: true, verifyTarget: VERIFY_TARGET,
@@ -834,7 +845,7 @@ export async function refreshIfExpired() {
   return { refreshed: true, ...ensured };
 }
 
-export async function ensure(force = false) {
+export async function ensure(force = false, options) {
   const settings = await readSettings();
   if (!settings.enabled) throw new Error('代理开关未开启');
   if (!settings.url) throw new Error('机场链接为空');
@@ -851,7 +862,7 @@ export async function ensure(force = false) {
 
   let picked;
   try {
-    picked = await pickAndSwitch(settings);
+    picked = await pickAndSwitch(settings, options);
   } catch (first) {
     // 自愈：节点全挂多半是订阅端口/域名变化，或系统 DNS 缓存了下线 IP。
     // 强制重拉订阅 + 用新配置（含 DoH）重启内核，再挑一次；仍失败才抛原错误。
@@ -859,7 +870,7 @@ export async function ensure(force = false) {
     await fs.writeFile(CONFIG, configYaml(settings), 'utf8');
     await startKernel(settings);
     try {
-      picked = await pickAndSwitch(settings);
+      picked = await pickAndSwitch(settings, options);
     } catch {
       throw first;
     }
