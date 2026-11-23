@@ -191,6 +191,22 @@ async function evaluateFailover(data) {
   if (now - failoverState.since < FAILOVER_HOLD_MS) return;
   if (now < failoverState.cooldownUntil) return;
 
+  // 「慢」常常是瞬时尖峰（首包慢、TLS 握手慢）：动手前再测一次，
+  // 只要恢复了就清零，不白折腾一轮全组测速。
+  if (data.ok === true) {
+    const again = await measureYtDelay(true);
+    if (!isBadHealth(again)) {
+      proxyHealth = {
+        at: again.at || Date.now(),
+        running: Boolean(again.running),
+        ok: Boolean(again.ok),
+        delay: again.delay,
+      };
+      failoverState.since = 0;
+      return;
+    }
+  }
+
   await runFailover(data.ok === true ? 'slow' : 'disconnected');
 }
 
@@ -212,15 +228,20 @@ async function runFailover(reason) {
     // 一级：重新测全组，按偏好地区换到可用节点（不重启内核，最快）
     result = await proxy.pickAndSwitch(null, strict);
     let after = await measureYtDelay(true);
-    if (isBadHealth(after)) {
-      // 二级：可能是订阅里的节点信息本身过期，强制重拉订阅再选一次
-      logFailover('warn', '[dsh-lqconfig] 自动恢复：换节点后仍异常，尝试重拉订阅');
+    if (!isBadHealth(after)) {
+      // 换回了同一个节点，说明偏好地区里已经没有更优选择，别当成「切换成功」骗自己
+      outcome = (from && result && result.node === from) ? 'kept' : 'switched';
+    } else if (reason === 'disconnected') {
+      // 二级：断线且换了节点仍不通，可能是订阅里的节点信息本身过期，强制重拉订阅再选
+      logFailover('warn', '[dsh-lqconfig] 自动恢复：换节点后仍不通，尝试重拉订阅');
       result = await proxy.ensure(true, strict);
       await syncProxyEndpoint();
       after = await measureYtDelay(true);
       outcome = isBadHealth(after) ? 'failed' : 'resubscribed';
     } else {
-      outcome = 'switched';
+      // 「慢」不做重拉订阅这种重动作：偏好地区内没有更快的，就先忍着
+      outcome = 'failed';
+      failoverState.lastError = '偏好地区内没有更快的节点';
     }
   } catch (error) {
     outcome = 'failed';
@@ -237,6 +258,11 @@ async function runFailover(reason) {
       logFailover('warn', '[dsh-lqconfig] 自动恢复失败（第 ' + failoverState.attempts + ' 次），' +
         Math.round(FAILOVER_BACKOFF_MS / 60000) + ' 分钟后重试：' +
         (failoverState.lastError || '偏好地区没有可用节点'));
+    } else if (outcome === 'kept') {
+      // 偏好地区内当前节点已是最优，切了也是它：不当作成功，拉长冷却少折腾
+      failoverState.attempts = 0;
+      failoverState.cooldownUntil = Date.now() + FAILOVER_BACKOFF_MS;
+      logFailover('info', '[dsh-lqconfig] 偏好地区内当前已是最优节点（' + (from || '?') + '），本轮不切换');
     } else {
       failoverState.attempts = 0;
       failoverState.cooldownUntil = Date.now() + FAILOVER_COOLDOWN_MS;
