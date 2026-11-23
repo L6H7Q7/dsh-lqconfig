@@ -216,7 +216,10 @@ async function runFailover(reason) {
   failoverState.busy = true;
   failoverState.lastReason = reason;
   failoverState.lastError = null;
-  const strict = { strictRegions: true };
+  // 「慢」：候选节点的真实访问耗时也要在阈值内，日本不达标才会轮到偏好里的下一个（新加坡）
+  const strict = reason === 'slow'
+    ? { strictRegions: true, maxElapsedMs: FAILOVER_SLOW_MS }
+    : { strictRegions: true };
 
   let from = null;
   try { from = (await proxy.status()).current; } catch { from = null; }

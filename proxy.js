@@ -703,6 +703,9 @@ export async function pickAndSwitch(settingsOverride, options) {
   const order = settings.regions.length > 0 ? settings.regions : [null];
   // 自动故障转移用：只允许在用户勾选的偏好地区里换，不跨到未勾选的地区
   const strictRegions = Boolean(options && options.strictRegions);
+  // 慢速恢复用：真实访问耗时超过该值也算不合格，这样「日本慢」才会轮到「新加坡」
+  const maxElapsedMs = options && Number.isFinite(options.maxElapsedMs) ? options.maxElapsedMs : null;
+  const qualifies = (probe) => probe.ok && (maxElapsedMs === null || probe.elapsed <= maxElapsedMs);
 
   let nodes = await waitForProviderNodes(settings);
   if (nodes.length === 0) throw new Error('没有可用节点');
@@ -745,14 +748,14 @@ export async function pickAndSwitch(settingsOverride, options) {
     for (const candidate of alive.slice(0, VERIFY_ALIVE_PER_REGION)) {
       if (Date.now() > deadline) break;
       const probe = await verifyCandidate(settings, candidate, region, VERIFY_TIMEOUT_FAST_MS, true);
-      if (probe.ok && (!best || probe.elapsed < best.elapsed)) best = { candidate, elapsed: probe.elapsed };
+      if (qualifies(probe) && (!best || probe.elapsed < best.elapsed)) best = { candidate, elapsed: probe.elapsed };
     }
     // 活节点一个都没通过，才用长超时兜底没测出结果的节点
     if (!best) {
       for (const candidate of dead.slice(0, VERIFY_DEAD_PER_REGION)) {
         if (Date.now() > deadline) break;
         const probe = await verifyCandidate(settings, candidate, region, VERIFY_TIMEOUT_SLOW_MS, false);
-        if (probe.ok && (!best || probe.elapsed < best.elapsed)) best = { candidate, elapsed: probe.elapsed };
+        if (qualifies(probe) && (!best || probe.elapsed < best.elapsed)) best = { candidate, elapsed: probe.elapsed };
       }
     }
     if (best) {
@@ -767,9 +770,10 @@ export async function pickAndSwitch(settingsOverride, options) {
   // 严格模式（自动故障转移）只认偏好地区：宁可不换也不跨地区，交给调用方去冷却重试。
   if (strictRegions) {
     const names = order.filter(Boolean);
-    throw new Error(names.length > 0
-      ? '偏好地区（' + names.join('、') + '）当前没有可用节点'
-      : '当前没有可用节点');
+    const scope = names.length > 0 ? '偏好地区（' + names.join('、') + '）' : '所有地区';
+    throw new Error(maxElapsedMs !== null
+      ? scope + '没有 ' + maxElapsedMs + 'ms 内的节点'
+      : scope + '当前没有可用节点');
   }
 
   // 非严格模式（手动启动 / ensure）：退回延迟最低的节点，保证代理仍能工作
