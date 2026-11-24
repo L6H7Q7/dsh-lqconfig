@@ -5,3 +5,5 @@ proxy-data/
 *.bak-*
 vendor/
 cookie-cleanup.json
+
+update-blocked/

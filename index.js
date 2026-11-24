@@ -296,6 +296,19 @@ async function probeHealth() {
   return proxyHealth;
 }
 
+/**
+ * 桌面版更新源配置文件：主进程只在它存在时才认为「有更新源」。
+ * 整份移走 = 自动检查更新静默失败，不弹提示、不下载、不安装。
+ */
+function appUpdateYmlPath() {
+  return path.join(path.dirname(exePath()), 'resources', 'app-update.yml');
+}
+
+/** 屏蔽期间文件存放在插件目录，原样保留；关闭开关即放回原处。 */
+function parkedUpdateYmlPath() {
+  return fileURLToPath(new URL('./update-blocked/app-update.yml', import.meta.url));
+}
+
 function exePath() {
   return process.env.DSH_DESKTOP_EXE || 'D:\\AI\\Agent\\DeepSeek Harness\\DeepSeek Harness.exe';
 }
@@ -507,6 +520,46 @@ export async function writeForceStopEnabled(enabled) {
   current.forceStop = enabled;
   await fs.writeFile(nativeStatePath, JSON.stringify(current, null, 2) + '\n', 'utf8');
   return { forceStop: enabled };
+}
+
+// 屏蔽版本更新开关：默认关闭；state.json 里缺键时视为关闭
+export async function readBlockUpdate() {
+  const value = await readStateFile();
+  return typeof value.blockUpdate === 'boolean' ? value.blockUpdate : false;
+}
+
+export async function writeBlockUpdate(enabled) {
+  if (typeof enabled !== 'boolean') throw new Error('enabled 必须是布尔值');
+  const current = await readStateFile();
+  current.blockUpdate = enabled;
+  await fs.writeFile(nativeStatePath, JSON.stringify(current, null, 2) + '\n', 'utf8');
+  return { blockUpdate: enabled };
+}
+
+/**
+ * 按开关状态同步更新配置文件的位置；幂等，重复调用无副作用。
+ * 开启：resources/app-update.yml → 插件目录 update-blocked/app-update.yml
+ * 关闭：原样放回 resources/。
+ * 两个目录在不同磁盘，rename 会报 EXDEV，所以用 copy + unlink，失败时不删源文件。
+ */
+export async function syncUpdateBlock(enabled) {
+  const live = appUpdateYmlPath();
+  const parked = parkedUpdateYmlPath();
+  const liveExists = existsSync(live);
+  const parkedExists = existsSync(parked);
+  if (enabled) {
+    if (!liveExists && parkedExists) return { blockUpdate: true, moved: false, live, parked };
+    if (!liveExists && !parkedExists) throw new Error('找不到更新配置文件：' + live);
+    await fs.mkdir(path.dirname(parked), { recursive: true });
+    await fs.copyFile(live, parked);
+    await fs.unlink(live);
+    return { blockUpdate: true, moved: true, live, parked };
+  }
+  if (!parkedExists) return { blockUpdate: false, moved: false, live, parked };
+  await fs.mkdir(path.dirname(live), { recursive: true });
+  await fs.copyFile(parked, live);
+  await fs.unlink(parked);
+  return { blockUpdate: false, moved: true, live, parked };
 }
 
 export async function writeBalanceInterval(minutes) {
@@ -1115,6 +1168,9 @@ export async function readState() {
     balanceBadge: await readBalanceBadge(),
     balanceIntervalMinutes: await readBalanceInterval(),
     forceStop: await readForceStopEnabled(),
+    blockUpdate: await readBlockUpdate(),
+    updateYmlPath: appUpdateYmlPath(),
+    updateYmlExists: existsSync(appUpdateYmlPath()),
     cookieAutoClean: cookieSettings.enabled,
     cookieKeep: cookieSettings.keep,
     cookieCleanMin: cookieSettings.min,
@@ -1410,6 +1466,17 @@ export function apply(ctx) {
       .catch(() => {});
     return () => { disposed = true; stopCookieCleanupWatcher(); };
   }, 'dsh-lqconfig: cookie cleanup watcher');
+
+  // 按 state.json 校正更新配置文件的位置：重装/升级应用后自动恢复屏蔽状态
+  ctx.effect(() => {
+    let disposed = false;
+    void readBlockUpdate()
+      .then((enabled) => (disposed ? undefined : syncUpdateBlock(enabled)))
+      .catch((error) => {
+        try { ctx.logger?.warn?.('[dsh-lqconfig] 屏蔽版本更新同步失败：' + (error && error.message ? error.message : error)); } catch { /* 忽略 */ }
+      });
+    return () => { disposed = true; };
+  }, 'dsh-lqconfig: update block sync');
   // 关窗口/退应用时即使插件 Dispose 没跑到，Node 退出也会同步收尾
   if (!exitHookInstalled) {
     exitHookInstalled = true;
@@ -1630,6 +1697,17 @@ export function apply(ctx) {
               const body = await readBody(req);
               if (typeof body.enabled !== 'boolean') return sendJson(res, 400, { ok: false, error: 'enabled 必须是布尔值' });
               return sendJson(res, 200, { ok: true, ...(await writeForceStopEnabled(body.enabled)), ...(await readState()) });
+            }
+            if (req.method === 'POST' && route === '/api/update-block') {
+              const body = await readBody(req);
+              if (typeof body.enabled !== 'boolean') return sendJson(res, 400, { ok: false, error: 'enabled 必须是布尔值' });
+              try {
+                const saved = await writeBlockUpdate(body.enabled);
+                const applied = await syncUpdateBlock(body.enabled);
+                return sendJson(res, 200, { ok: true, ...saved, ...applied, ...(await readState()) });
+              } catch (error) {
+                return sendJson(res, 500, { ok: false, error: String(error && error.message ? error.message : error) });
+              }
             }
             if (req.method === 'POST' && route === '/api/cookie-clean') {
               const body = await readBody(req);

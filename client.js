@@ -1097,6 +1097,7 @@ window.__ModuleLoader__.load({
       const [detail, setDetail] = useState('');
       const [cookie, setCookie] = useState(null);
       const [listMessage, setListMessage] = useState('');
+      const [updateBlock, setUpdateBlock] = useState({ enabled: false, exists: true, path: '', busy: false, message: '' });
 
       const proxyStore = useProxyStatus();
       const balanceStore = useBalance();
@@ -1191,6 +1192,12 @@ window.__ModuleLoader__.load({
             min: Number.isFinite(Number(data.cookieCleanMin)) ? Number(data.cookieCleanMin) : 30,
             keep: Number.isFinite(Number(data.cookieKeep)) ? Number(data.cookieKeep) : 2,
           });
+          setUpdateBlock(current => ({
+            ...current,
+            enabled: data.blockUpdate === true,
+            exists: data.updateYmlExists !== false,
+            path: data.updateYmlPath || '',
+          }));
         } catch (error) {
           setMessage('读取失败：' + String(error && error.message ? error.message : error));
           setTone('warn');
@@ -1265,6 +1272,31 @@ window.__ModuleLoader__.load({
           });
         } catch (error) {
           setListMessage('Cookie 设置保存失败：' + String(error && error.message ? error.message : error));
+          await load();
+        }
+      }
+
+      /** 屏蔽版本更新：挪走/放回安装目录的更新源配置文件，即时生效、不触发重启 */
+      async function saveUpdateBlock(next) {
+        setUpdateBlock(current => ({ ...current, busy: true, message: '' }));
+        setListMessage('');
+        try {
+          const data = await postJson('/update-block', { enabled: next });
+          setUpdateBlock({
+            enabled: data.blockUpdate === true,
+            exists: data.updateYmlExists !== false,
+            path: data.updateYmlPath || '',
+            busy: false,
+            message: next
+              ? '已屏蔽：之后的自动更新检查会静默失败，手动「检查更新」会提示失败。'
+              : '已恢复：之后的自动检查按正常流程进行。',
+          });
+        } catch (error) {
+          setUpdateBlock(current => ({
+            ...current,
+            busy: false,
+            message: '保存失败：' + String(error && error.message ? error.message : error),
+          }));
           await load();
         }
       }
@@ -1382,6 +1414,14 @@ window.__ModuleLoader__.load({
               onToggle: next => { void saveCookieToggle(next); },
             },
             {
+              name: '屏蔽版本更新',
+              hint: updateBlock.enabled ? '已屏蔽' : '正常检查',
+              checked: updateBlock.enabled,
+              disabled: updateBlock.busy,
+              target: 'update',
+              onToggle: next => { void saveUpdateBlock(next); },
+            },
+            {
               name: '命令执行',
               hint: '4 个开关',
               target: 'shell',
@@ -1477,11 +1517,31 @@ window.__ModuleLoader__.load({
           forceStopMessage ? el('div', { style: S.note }, forceStopMessage) : null);
       }
 
+      function detailUpdateCard() {
+        return el('div', { style: S.card },
+          el('div', { style: S.head },
+            el('div', { style: S.title }, '屏蔽版本更新'),
+            el(Switch, {
+              checked: updateBlock.enabled,
+              disabled: updateBlock.busy,
+              label: '屏蔽版本更新',
+              onChange: event => { void saveUpdateBlock(event.target.checked); },
+            })),
+          el('div', { style: S.desc }, '开启后，每次启动和电脑从睡眠唤醒时的自动更新检查都会静默失败：不弹「有新版本」、不下载、不安装。原理是把安装目录里的更新源配置文件 resources/app-update.yml 整份挪到插件目录保管，关闭开关即原样放回；改动即时生效，不需要重启。'),
+          el('div', { style: S.desc }, '副作用：手动点菜单里的「检查更新」会提示检查失败——这正好说明屏蔽生效了。'),
+          el('div', { style: S.warn }, '这个开关管不到官方服务端强推的「强制更新」弹窗：那套策略由服务器决定，本地没有开关。'),
+          el('div', { style: S.status }, '当前：' + (updateBlock.enabled ? '已屏蔽（更新源文件已移走）' : '未屏蔽（正常检查）')
+            + (updateBlock.exists ? '' : ' · 未找到更新源文件（可能是免安装版）')),
+          updateBlock.message ? el('div', { style: S.note }, updateBlock.message) : null,
+          updateBlock.path ? el('div', { style: S.mono }, '配置文件：' + updateBlock.path) : null);
+      }
+
       function renderDetail() {
         const body =
           detail === 'hidden' ? detailHiddenCard()
               : detail === 'native' ? detailNativeCard()
                 : detail === 'force' ? detailForceCard()
+                  : detail === 'update' ? detailUpdateCard()
                   : detail === 'cookie' ? el(CookieCleanCard, {})
                     : detail === 'shell' ? el(VisibleShellCard, {})
                       : detail === 'proxy' ? el(ProxyCard, {})
