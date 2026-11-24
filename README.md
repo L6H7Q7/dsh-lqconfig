@@ -44,6 +44,12 @@
   查找与置顶由 `scripts/focus-explorer.ps1` 完成，开关与名单状态只写 `state.json`，改动代码需重启。
 - **代理（机场）**（卡片）：内置 mihomo 内核，按订阅节点与地区偏好提供按需代理。
 - **代理状态常驻显示**：侧边栏底部一枚状态徽标（圆点 + 当前节点），点开是详情面板；侧边栏折叠时只留圆点。
+- **命令执行**（一行总开关）：一键全开/全关 visible-shell 的 4 个开关（命令窗口、服务窗口、对话结束自动关服务、总控台）；
+  行右侧显示「全开 / 全关 / N 个开着」，点进去仍可单独调。开关由 visible-shell 插件提供，读写它的 state.json，即时生效。
+- **强制终止当前任务**（滑块）：输入框下方状态条显示本轮运行时长 + 一键强制终止（先发官方中止信号，再收后台任务、终端、子代理）。
+- **自动清理旧认证 Cookie**（滑块）：应用关闭后清理旧 cookie，可设「超过 N 条保留 M 条」，避免攒到顶破请求头上限。
+- **屏蔽版本更新**（滑块）：把安装目录的更新源配置文件整份挪走，自动更新检查静默失败；关闭即原样放回，即时生效。
+- **余额显示**（滑块）：左下角显示账户余额，轮询间隔可在二级页调（1–60 分钟）。
 - **改动即时保存**：拨动滑块立刻写补丁，并保留备份（`.bak-lqconfig-<时间戳>`）。
 - **拨动即自动重启**：保存成功后直接触发重启，不再二次询问；没有实际变化时不重启、不备份。
   重启由独立助手进程 `restart-helper.mjs` 执行（隐藏窗口）：洗掉宿主的
@@ -102,8 +108,13 @@ git clone https://github.com/deepseek-ai/deepseek-harness
 
 ## 结构
 
-- `index.js` —— 宿主半：`/dsh-lqconfig/api/state|set|balance|balance-enabled|balance-interval|native-setting|native-open|open-agents|restart|turn-clock|force-stop|force-stop-setting|cookie-clean|update-block|diag|proxy/*`
-- `client.js` —— 浏览器半：`settings.section` 分区、`sidebar.footer.action` 代理状态徽标、`shell.overlay` 状态详情面板
+宿主半只做装配，功能都在 `src/` 下（目录与新增功能模板见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)）：
+
+- `index.js` —— 装配单：代理预热、体检定时器、订阅刷新、路由注册
+- `src/features/*.js` —— 一个功能一个文件：`api-channel`（隐藏 API）、`update-block`（屏蔽更新）、`native-open`（打开资源管理器/程序）、`balance`、`force-stop`、`cookie-clean`、`proxy-health`、`proxy-routes`、`misc`（AGENTS.md / 重启）
+- `src/router.js` —— 路由汇总；接口：`/dsh-lqconfig/api/state|set|balance|balance-enabled|balance-interval|native-setting|native-open|open-agents|restart|turn-clock|force-stop|force-stop-setting|cookie-clean|update-block|diag|proxy/*`
+- `src/lib/*.js` —— 路径（`paths`）、state.json（`state`）、备份（`backup`）、HTTP（`http`）、宿主上下文（`host`）
+- `client.js` —— 浏览器半（单文件，内部分 12 区，见文件头注释）：`settings.section` 分区、`sidebar.footer.action` 代理状态徽标、`shell.overlay` 状态详情面板
 - `proxy.js` —— 代理模块：订阅解析、内核生命周期、按偏好选节点
 - `scripts/focus-explorer.ps1` —— 找同路径资源管理器窗口并置顶（`-Check` 只查不动）；解析输出单行 JSON
 - `scripts/balance.ps1` —— 余额取数

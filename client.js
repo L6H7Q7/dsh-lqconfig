@@ -2,6 +2,20 @@
  * dsh-lqconfig —— 个人配置插件（浏览器半侧）
  *
  * 设置里的「LQ配置」分区；系统打开开关独立即时生效，不触发重启。
+ *
+ * 文件分区（改哪块先看这里）：
+ *   1  基础设施：模块壳、请求工具
+ *   2  状态存储与轮询（代理 / 余额 / AGENTS.md 入口）
+ *   3  通用 UI：样式表 S、Switch
+ *   4  原生打开：通知与拦截安装
+ *   5  命令执行（visible-shell 卡片）
+ *   6  代理：设置卡片
+ *   7  余额：设置卡片
+ *   8  设置页装配：LqSection 首页列表与二级页
+ *   9  认证 Cookie：设置卡片
+ *  10  代理状态徽标与弹层（侧边栏 + overlay）
+ *  11  强制终止：输入框下方状态条
+ *  12  插件注册：apply
  */
 window.__ModuleLoader__.load({
   id: 'dsh-lqconfig',
@@ -19,8 +33,10 @@ window.__ModuleLoader__.load({
       return jsx(type, next);
     }
 
+    /* ================= 1. 基础设施 ================= */
     const API = '/dsh-lqconfig/api';
 
+    /* ================= 2. 状态存储与轮询 ================= */
     /* ---------------- 代理状态：侧边栏徽标与设置卡片共用 ---------------- */
     let proxySnapshot = {
       state: null, error: '', at: 0,
@@ -293,6 +309,7 @@ window.__ModuleLoader__.load({
       bg2: 'var(--dsw-alias-bg-layer-2, rgba(128,128,128,0.08))',
     };
 
+    /* ================= 3. 通用 UI ================= */
     const S = {
       page: { padding: '8px 4px', fontSize: 14, lineHeight: 1.6 },
       card: { border: '1px solid rgba(128,128,128,0.28)', borderRadius: 12, padding: '16px 18px', marginBottom: 12 },
@@ -523,6 +540,7 @@ window.__ModuleLoader__.load({
       ++nativeNoticeSequence;
       publishNative({ notice: null });
     }
+    /* ================= 4. 原生打开 ================= */
     function NativeOpenNotice() {
       const state = useNativeState();
       const notice = state.notice;
@@ -615,6 +633,7 @@ window.__ModuleLoader__.load({
     }
 
 
+    /* ================= 5. 命令执行（visible-shell 卡片） ================= */
     function VisibleShellCard() {
       const [state, setState] = useState({
         visible: true,
@@ -745,6 +764,7 @@ window.__ModuleLoader__.load({
         message ? el('div', { style: tone === 'warn' ? S.warn : tone === 'ok' ? S.ok : S.note }, message) : null);
     }
 
+    /* ================= 6. 代理：设置卡片 ================= */
     function ProxyCard() {
       const [state, setState] = useState({ hasUrl: false, enabled: false, running: false, current: '', version: '', port: 0, host: '', commonRegions: [] });
       const [urlInput, setUrlInput] = useState('');
@@ -988,6 +1008,7 @@ window.__ModuleLoader__.load({
     }
 
     /** 设置页卡片：左下角余额徽标的开关与现状 */
+    /* ================= 7. 余额：设置卡片 ================= */
     function BalanceCard() {
       const store = useBalance();
       const [busy, setBusy] = useState(false);
@@ -1055,6 +1076,7 @@ window.__ModuleLoader__.load({
         el('div', { style: S.mono }, '当前间隔：每 ' + String(store.intervalMinutes || 1) + ' 分钟（默认 1 分钟；1 分钟约 1440 次/天）'));
     }
 
+    /* ================= 8. 设置页装配 ================= */
     function LqSection() {
       const native = useNativeState();
       const forceStop = useForceStopSetting();
@@ -1597,6 +1619,7 @@ window.__ModuleLoader__.load({
      * 所以这里让代理组件自己竖排两行，代理保持左对齐。
      */
     /* ---------------- 认证 Cookie 自动清理：开关 + 阈值 + 保留条数 ---------------- */
+    /* ================= 9. 认证 Cookie：设置卡片 ================= */
     function CookieCleanCard() {
       const [state, setState] = useState({ enabled: true, keep: 2, min: 30, report: null });
       const [minInput, setMinInput] = useState('30');
@@ -1678,6 +1701,7 @@ window.__ModuleLoader__.load({
         message ? el('div', { style: S.note }, message) : null);
     }
 
+    /* ================= 10. 代理状态徽标与弹层 ================= */
     function ProxyStatusBadge(props) {
       const wide = props.wide !== false;
       const store = useProxyStatus();
@@ -2087,6 +2111,7 @@ window.__ModuleLoader__.load({
      * 对话下方状态栏条目：运行时长 + 强制终止。
      * 运行态与起点由 Host 的 /api/turn-clock 给（刷新页面也不跳表），客户端只负责显示与点击。
      */
+    /* ================= 11. 强制终止 ================= */
     function ForceStopDock(props) {
       const sessionId = props && typeof props.sessionId === 'string' ? props.sessionId : '';
       const setting = useForceStopSetting();
@@ -2281,6 +2306,7 @@ window.__ModuleLoader__.load({
           : null);
     }
 
+    /* ================= 12. 插件注册 ================= */
     function apply(ctx) {
       void loadBalanceSettings();
       void loadForceStopSetting();
