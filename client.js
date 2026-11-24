@@ -1098,6 +1098,11 @@ window.__ModuleLoader__.load({
       const [cookie, setCookie] = useState(null);
       const [listMessage, setListMessage] = useState('');
       const [updateBlock, setUpdateBlock] = useState({ enabled: false, exists: true, path: '', busy: false, message: '' });
+      // 「命令执行」总开关：聚合 visible-shell 的 4 个开关，细节仍在二级页里单独调。
+      const [shell, setShell] = useState({
+        visible: true, serviceWindow: true, shutdownOnTurnEnd: true,
+        console: { enabled: true, push: true }, loaded: false, busy: false,
+      });
 
       const proxyStore = useProxyStatus();
       const balanceStore = useBalance();
@@ -1112,6 +1117,17 @@ window.__ModuleLoader__.load({
         document.addEventListener('keydown', onKey, true);
         return () => document.removeEventListener('keydown', onKey, true);
       }, [detail]);
+
+      /** visible-shell 的状态归一化：缺字段按“开”处理，和它自己的默认值一致 */
+      function adoptShellState(data) {
+        const consoleBlock = data.console && typeof data.console === 'object' ? data.console : {};
+        return {
+          visible: data.visible !== false,
+          serviceWindow: data.serviceWindow !== false,
+          shutdownOnTurnEnd: data.shutdownOnTurnEnd !== false,
+          console: { enabled: consoleBlock.enabled !== false, push: consoleBlock.push !== false },
+        };
+      }
 
       function listOf(which) {
         return which === 'folder' ? (native.folderOnlyExts || []) : (native.programOnlyExts || []);
@@ -1198,6 +1214,14 @@ window.__ModuleLoader__.load({
             exists: data.updateYmlExists !== false,
             path: data.updateYmlPath || '',
           }));
+          // 外层「命令执行」行要显示汇总状态：这里顺带读一次 visible-shell。
+          try {
+            const shellRes = await fetch('/visible-shell/api/state', { cache: 'no-store' });
+            const shellData = await shellRes.json();
+            if (shellRes.ok && shellData && shellData.ok) {
+              setShell(current => ({ ...current, ...adoptShellState(shellData), loaded: true }));
+            }
+          } catch { /* visible-shell 没装 / 没开：总开关显示“未连接”，不影响其它开关 */ }
         } catch (error) {
           setMessage('读取失败：' + String(error && error.message ? error.message : error));
           setTone('warn');
@@ -1301,6 +1325,31 @@ window.__ModuleLoader__.load({
         }
       }
 
+      /** 「命令执行」总开关：一次改 visible / serviceWindow / shutdownOnTurnEnd / console.enabled 四项 */
+      async function saveShellAll(next) {
+        setListMessage('');
+        setShell(current => ({ ...current, busy: true }));
+        try {
+          const res = await fetch('/visible-shell/api/set', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              visible: next,
+              serviceWindow: next,
+              shutdownOnTurnEnd: next,
+              console: { enabled: next },
+            }),
+          });
+          const data = await res.json();
+          if (!data || !data.ok) throw new Error((data && data.error) || ('HTTP ' + res.status));
+          setShell({ ...adoptShellState(data), loaded: true, busy: false });
+        } catch (error) {
+          setListMessage('命令执行开关保存失败：' + String(error && error.message ? error.message : error));
+          setShell(current => ({ ...current, busy: false }));
+          void load();
+        }
+      }
+
       /** 重启状态显示在 API 通道卡片上 */
       async function restartAt(which) {
         const setS = setSaving;
@@ -1334,6 +1383,16 @@ window.__ModuleLoader__.load({
         if (!balanceStore.enabled) return '已关闭';
         const data = balanceStore.data;
         return data && data.text ? String(data.text) : '等待刷新';
+      }
+
+      /** 「命令执行」4 个开关的汇总：全开 / 全关 / N 个开着 */
+      const shellOnCount = [shell.visible, shell.serviceWindow, shell.shutdownOnTurnEnd, shell.console.enabled].filter(Boolean).length;
+      function shellHint() {
+        if (shell.busy) return '保存中…';
+        if (!shell.loaded) return '未连接';
+        if (shellOnCount === 4) return '全开';
+        if (shellOnCount === 0) return '全关';
+        return shellOnCount + ' 个开着';
       }
 
       function row(index, opts) {
@@ -1423,8 +1482,11 @@ window.__ModuleLoader__.load({
             },
             {
               name: '命令执行',
-              hint: '4 个开关',
+              hint: shellHint(),
+              checked: shellOnCount === 4,
+              disabled: shell.busy,
               target: 'shell',
+              onToggle: next => { void saveShellAll(next); },
             },
           ], 1),
           group([
