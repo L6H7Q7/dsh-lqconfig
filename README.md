@@ -102,8 +102,7 @@ git clone https://github.com/deepseek-ai/deepseek-harness
 
 ## 结构
 
-- `index.js` —— 宿主半：`/dsh-lqconfig/api/state|set|global-rules|global-rules/sync|awakening|awakening-variant|reveal|native-setting|native-open|restart|proxy/*`
-- `AWAKENING-PROMPT.txt` —— 觉醒模式的提示词原文；`awakening-original.json` 是运行时恢复快照，不纳入 Git
+- `index.js` —— 宿主半：`/dsh-lqconfig/api/state|set|balance|balance-enabled|balance-interval|native-setting|native-open|open-agents|restart|turn-clock|force-stop|force-stop-setting|cookie-clean|update-block|diag|proxy/*`
 - `client.js` —— 浏览器半：`settings.section` 分区、`sidebar.footer.action` 代理状态徽标、`shell.overlay` 状态详情面板
 - `proxy.js` —— 代理模块：订阅解析、内核生命周期、按偏好选节点
 - `scripts/focus-explorer.ps1` —— 找同路径资源管理器窗口并置顶（`-Check` 只查不动）；解析输出单行 JSON
@@ -190,7 +189,7 @@ git clone https://github.com/deepseek-ai/deepseek-harness
 
 左下角徽标里，当前节点右侧只显示延迟数字（如「84ms」），并按延迟上色：≤400ms 绿、≤1000ms 黄、更慢或访问失败红——这是当前节点真实访问 YouTube 的耗时（宿主测速接口带 3 秒缓存）。刷新方式与余额一致：每 15 秒刷新、窗口恢复可见时立即刷新、点击立即测量；代理未运行时显示灰色「—」并每 4 秒补测一次，访问失败显示红色「网络错误」。
 
-> 早期版本在输入框下方统计行（`conversation.composer.dock`）里挂过一枚「🟢 代理中 / 🟡 未代理 / 🔴 故障」胶囊，已在 2026-10-22 移除；`ProxyDockPill` 组件与 `openLqSettings()` 跳转逻辑仍留在 `client.js` 里未注册，需要时解除 `conversation.composer.dock` 注册处的注释即可恢复。
+> 早期版本在输入框下方统计行（`conversation.composer.dock`）里挂过一枚「🟢 代理中 / 🟡 未代理 / 🔴 故障」胶囊，已在 2026-10-22 移除；组件与「打开 LQ配置」的跳转逻辑在 2026-11-24 重构时一并删除，需要恢复入口时从 git 历史找回。
 
 状态字段由 `proxy.status()` 提供：`startedAt`（PID 文件 mtime）、`delay`（当前节点 history 延迟）、`providerUpdatedAt`（订阅缓存 mtime）、`lastPick`（`proxy-data/last-pick.json`，每次选节点成功后落盘）。
 

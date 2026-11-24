@@ -251,29 +251,6 @@ window.__ModuleLoader__.load({
       }
     }
 
-
-    /**
-     * 打开「设置 → LQ配置」。宿主没有对外暴露「打开设置 / 选中分区」的接口，
-     * 只能在 DOM 层点：侧边栏设置按钮（_triggerRow 里的 aria-haspopup=dialog 按钮），
-     * 再点设置导航里文案为「LQ配置」的 _navCell。
-     */
-    function openLqSettings() {
-      const trigger = document.querySelector('[class*="_triggerRow"] button[aria-haspopup="dialog"]')
-        || [...document.querySelectorAll('button[aria-haspopup="dialog"][aria-label]')]
-          .find((btn) => /设置|settings?/i.test((btn.getAttribute('aria-label') || '').trim()));
-      if (trigger && trigger.getAttribute('aria-expanded') !== 'true') trigger.click();
-      let attempt = 0;
-      const pickSection = () => {
-        const nav = [...document.querySelectorAll('button[class*="_navCell"]')]
-          .find((btn) => (btn.textContent || '').trim() === 'LQ配置');
-        if (nav) { nav.click(); return; }
-        attempt += 1;
-        if (attempt < 25) setTimeout(pickSection, 60);
-      };
-      setTimeout(pickSection, 60);
-      return Boolean(trigger);
-    }
-
     function timeAgo(ms) {
       if (!ms) return '无记录';
       const diff = Math.max(0, Date.now() - ms);
@@ -2304,56 +2281,6 @@ window.__ModuleLoader__.load({
           : null);
     }
 
-    function ProxyDockPill() {
-      const store = useProxyStatus();
-      const [hover, setHover] = useState(false);
-      useEffect(() => acquireProxyPolling(), []);
-      const state = store.state;
-      // 首次读数还没到就先不占位，避免闪一下「未代理」
-      if (!state && !store.error) return null;
-      const running = Boolean(state && state.running);
-      const enabled = Boolean(state && state.enabled);
-      const healthVerdict = proxyHealthVerdict(state);
-      const failed = Boolean(store.error) || (running && !state.current);
-      const unreachable = Boolean(!failed && running && healthVerdict.unreachable);
-      const dot = failed ? '🔴' : unreachable ? '🟡' : running ? '🟢' : '🟡';
-      const text = failed ? '故障' : unreachable ? '连不通' : running ? '代理中' : '未代理';
-      const detail = failed
-        ? (store.error || '内核在跑，但没读到当前节点')
-        : unreachable
-          ? '内核在跑，但最近一次境外连通检测失败'
-            + (healthVerdict.health.at ? '（' + timeAgo(healthVerdict.health.at) + ' 测得）' : '')
-          : running
-            ? '节点 ' + (state.current || '—')
-              + (state.delay ? ' · ' + state.delay + ' ms' : '')
-              + (state.port ? ' · 端口 ' + state.port : '')
-              + (healthVerdict.health && healthVerdict.health.ok === true && healthVerdict.health.at
-                ? ' · 境外正常' : '')
-            : enabled ? '开关已授权，内核还没启动（按需拉起）' : '代理开关已关闭';
-
-      return el('button', {
-        type: 'button',
-        'data-composer-stat': 'proxy',
-        title: text + '：' + detail + '｜点击打开 设置 → LQ配置',
-        'aria-label': '代理状态：' + text + '，点击打开 LQ配置',
-        onClick: () => { openLqSettings(); },
-        onMouseEnter: () => setHover(true),
-        onMouseLeave: () => setHover(false),
-        style: {
-          display: 'inline-flex', alignItems: 'center', gap: 6,
-          fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 1px)',
-          lineHeight: 'calc(20px + var(--dsh-content-font-delta-secondary, 0px))',
-          color: hover ? 'var(--dsw-alias-label-secondary)' : 'var(--dsw-alias-label-tertiary)',
-          background: hover ? 'var(--dsw-alias-interactive-bg-hover)' : 'transparent',
-          border: 'none', borderRadius: 'var(--dsw-radius-sm, 6px)',
-          padding: '1px 8px', cursor: 'pointer', whiteSpace: 'nowrap',
-          fontFamily: 'inherit', fontVariantNumeric: 'tabular-nums',
-        },
-      },
-        el('span', { 'aria-hidden': 'true', style: { fontSize: 11, lineHeight: '14px' } }, dot),
-        el('span', null, text));
-    }
-
     function apply(ctx) {
       void loadBalanceSettings();
       void loadForceStopSetting();
@@ -2368,14 +2295,9 @@ window.__ModuleLoader__.load({
       ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
         name: 'sidebar.footer.action', id: 'dsh-lqconfig.proxy-badge', order: 90,
       }, ProxyStatusBadge));
-      // 统计行里的「🟢 代理中」胶囊已按用户要求移除；ProxyDockPill 函数保留未用。
       ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
         name: 'conversation.composer.dock', id: 'dsh-lqconfig.force-stop', order: -1,
       }, ForceStopDock));
-      // 需要恢复时解除下面三行注释：
-      // ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
-      //   name: 'conversation.composer.dock', id: 'dsh-lqconfig.proxy-pill', order: 2,
-      // }, ProxyDockPill));
       ctx.slots.inject('settings.section', function* () {
         yield ctx.slots.register(
           { name: 'settings.section', id: 'dsh-lqconfig', order: 40, label: () => 'LQ配置' },
