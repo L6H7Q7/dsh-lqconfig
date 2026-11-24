@@ -1424,17 +1424,15 @@ window.__ModuleLoader__.load({
             : null);
       }
 
-      function group(items, index) {
-        return el('div', {
-          key: (items[0] && items[0].name) || 'group',
-          style: index ? { marginTop: 12 } : undefined,
-        },
-          el('div', { style: S.listGroup }, items.map((item, i) => row(i, item))));
+      /** 一行组：返回行数组，startIndex 是它在整张卡片里的全局序号（决定要不要画上边线） */
+      function group(items, startIndex) {
+        return items.map((item, i) => row(startIndex + i, item));
       }
 
       function renderList() {
         return el('div', { style: S.page },
-          group([
+          el('div', { style: S.listGroup },
+            group([
             {
               name: '隐藏 API',
               hint: hidden ? '已隐藏' : '显示中',
@@ -1503,7 +1501,7 @@ window.__ModuleLoader__.load({
               target: 'balance',
               onToggle: next => { void saveBalanceBadge(next); },
             },
-          ], 2),
+          ], 6)),
           listMessage ? el('div', { style: S.warn }, listMessage) : null);
       }
 
