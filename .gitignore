@@ -7,3 +7,10 @@ vendor/
 cookie-cleanup.json
 
 update-blocked/
+
+# 记忆索引：只提交脚本，生成物和缓存都是本机数据（含对话原文），不进仓库
+memory/*
+!memory/locate.mjs
+!memory/lib.mjs
+!memory/build-index.mjs
+!memory/*.bat

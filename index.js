@@ -4,8 +4,9 @@
  * 功能都拆在 src/features/ 下，这里只做「装配」：
  *   1. 设置宿主上下文（供强制终止按需取 Host 服务）
  *   2. 代理预热、地址心跳、体检、订阅自动刷新
- *   3. cookie 清理守护、更新屏蔽同步
- *   4. 挂 HTTP 路由
+ *   3. 会话索引重建（启动后延迟几秒，跑 _会话存档\build-index.mjs）
+ *   4. cookie 清理守护、更新屏蔽同步
+ *   5. 挂 HTTP 路由
  *
  * 新增功能：在 src/features/ 下建一个文件 → 在 src/router.js 的 FEATURES 里加一行。
  *
@@ -19,6 +20,7 @@ import { createHandler } from './src/router.js';
 import { HEALTH_TICK_MS, HEALTH_FIRST_DELAY_MS, probeHealth, syncProxyEndpoint } from './src/features/proxy-health.js';
 import { readCookieCleanupSettings, ensureCookieCleanupWatcher, stopCookieCleanupWatcher } from './src/features/cookie-clean.js';
 import { readBlockUpdate, syncUpdateBlock } from './src/features/update-block.js';
+import { readSessionIndexSettings, rebuildSessionIndex } from './src/features/session-index.js';
 
 export const name = 'dsh-lqconfig';
 export const inject = ['webServer'];
@@ -108,6 +110,30 @@ export function apply(ctx) {
       });
   }, REFRESH_TICK_MS);
   ctx.effect(() => () => clearInterval(refreshTimer), 'dsh-lqconfig: provider auto-refresh');
+
+  // 会话索引自动重建：DSH 启动后延迟 sessionIndexDelay 秒（默认 15），
+  // 跑一次 _会话存档\build-index.mjs，让「会话索引.html」保持最新。
+  // 和代理预热同一模式：不阻塞 apply，失败只记日志。state.json 的 sessionIndexAuto=false 可关。
+  let indexTimer = null;
+  let indexDisposed = false;
+  void readSessionIndexSettings()
+    .then((settings) => {
+      if (indexDisposed) return;
+      if (!settings.enabled) {
+        log('info', '[dsh-lqconfig] 会话索引自动重建已关闭（sessionIndexAuto=false）');
+        return;
+      }
+      indexTimer = setTimeout(() => {
+        indexTimer = null;
+        if (indexDisposed) return;
+        void rebuildSessionIndex(settings.script);
+      }, settings.delaySeconds * 1000);
+    })
+    .catch(() => {});
+  ctx.effect(() => () => {
+    indexDisposed = true;
+    if (indexTimer !== null) { clearTimeout(indexTimer); indexTimer = null; }
+  }, 'dsh-lqconfig: session index refresh');
 
   // 拉起“关闭后清理”守护进程；state.json 里 cookieAutoClean=false 可关闭
   ctx.effect(() => {

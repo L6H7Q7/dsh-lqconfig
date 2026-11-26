@@ -1097,6 +1097,10 @@ window.__ModuleLoader__.load({
       const [cookie, setCookie] = useState(null);
       const [listMessage, setListMessage] = useState('');
       const [updateBlock, setUpdateBlock] = useState({ enabled: false, exists: true, path: '', busy: false, message: '' });
+      // 「记忆开关」：历史对话索引的自动重建。改动即时生效，不触发重启。
+      const [memory, setMemory] = useState({
+        enabled: true, delay: 15, script: '', scriptExists: true, log: [], busy: false, message: '',
+      });
       // 「命令执行」总开关：聚合 visible-shell 的 4 个开关，细节仍在二级页里单独调。
       const [shell, setShell] = useState({
         visible: true, serviceWindow: true, shutdownOnTurnEnd: true,
@@ -1213,6 +1217,14 @@ window.__ModuleLoader__.load({
             exists: data.updateYmlExists !== false,
             path: data.updateYmlPath || '',
           }));
+          setMemory(current => ({
+            ...current,
+            enabled: data.sessionIndexAuto !== false,
+            delay: Number.isFinite(Number(data.sessionIndexDelay)) ? Number(data.sessionIndexDelay) : 15,
+            script: data.sessionIndexScript || '',
+            scriptExists: data.sessionIndexScriptExists !== false,
+            log: Array.isArray(data.memoryLog) ? data.memoryLog : [],
+          }));
           // 外层「命令执行」行要显示汇总状态：这里顺带读一次 visible-shell。
           try {
             const shellRes = await fetch('/visible-shell/api/state', { cache: 'no-store' });
@@ -1316,6 +1328,44 @@ window.__ModuleLoader__.load({
           });
         } catch (error) {
           setUpdateBlock(current => ({
+            ...current,
+            busy: false,
+            message: '保存失败：' + String(error && error.message ? error.message : error),
+          }));
+          await load();
+        }
+      }
+
+      /** 记忆开关：只管历史对话索引的自动重建，即时生效、不触发重启 */
+      async function saveMemory(patch) {
+        setMemory(current => ({ ...current, busy: true, message: '' }));
+        setListMessage('');
+        try {
+          const data = await postJson('/session-index', patch);
+          const wantedRun = patch.run === true;
+          const enabled = data.sessionIndexAuto !== false;
+          const delay = Number.isFinite(Number(data.sessionIndexDelay)) ? Number(data.sessionIndexDelay) : 15;
+          let message;
+          if (wantedRun) {
+            message = data.run && data.run.ok
+              ? '已经重建完成，打开 memory\\会话索引.html 就能看到最新的。'
+              : '重建失败：' + ((data.run && (data.run.error || (data.run.skipped ? '找不到重建脚本' : ''))) || '未知原因');
+          } else if (enabled) {
+            message = '已开启：下次 DSH 启动约 ' + delay + ' 秒后会自动重建。';
+          } else {
+            message = '已关闭：以后启动不再自动重建，但已有的索引文件仍然能打开。';
+          }
+          setMemory({
+            enabled,
+            delay,
+            script: data.sessionIndexScript || '',
+            scriptExists: data.sessionIndexScriptExists !== false,
+            log: Array.isArray(data.memoryLog) ? data.memoryLog : [],
+            busy: false,
+            message,
+          });
+        } catch (error) {
+          setMemory(current => ({
             ...current,
             busy: false,
             message: '保存失败：' + String(error && error.message ? error.message : error),
@@ -1478,6 +1528,14 @@ window.__ModuleLoader__.load({
               onToggle: next => { void saveUpdateBlock(next); },
             },
             {
+              name: '记忆开关',
+              hint: memory.enabled ? '启动后 ' + memory.delay + ' 秒重建' : '已关闭',
+              checked: memory.enabled,
+              disabled: memory.busy,
+              target: 'memory',
+              onToggle: next => { void saveMemory({ enabled: next }); },
+            },
+            {
               name: '命令执行',
               hint: shellHint(),
               checked: shellOnCount === 4,
@@ -1595,12 +1653,40 @@ window.__ModuleLoader__.load({
           updateBlock.path ? el('div', { style: S.mono }, '配置文件：' + updateBlock.path) : null);
       }
 
+      function detailMemoryCard() {
+        const last = memory.log.length ? memory.log[memory.log.length - 1] : '';
+        return el('div', { style: S.card },
+          el('div', { style: S.head },
+            el('div', { style: S.title }, '记忆开关'),
+            el(Switch, {
+              checked: memory.enabled,
+              disabled: memory.busy,
+              label: '记忆开关',
+              onChange: event => { void saveMemory({ enabled: event.target.checked }); },
+            })),
+          el('div', { style: S.desc }, '开启后，每次 DSH 启动约 ' + memory.delay + ' 秒，会自动把历史对话重新整理成一份能搜索的索引（存在插件的 memory\\ 目录里）。索引搜的是你过去说过的每一句话，所以换个对话、隔几个月再回来，也找得到「上次那个项目做到哪了」。'),
+          el('div', { style: S.desc }, '只读历史记录，不改动任何对话内容。重建一次约 2-4 秒，在后台静默跑，不影响你正在干的事；失败只记一条日志，绝不会拖慢启动。'),
+          el('div', { style: S.status }, '当前：' + (memory.enabled ? '已开启 · 启动后 ' + memory.delay + ' 秒自动重建' : '已关闭 · 不会自动重建，已有索引文件仍可打开')
+            + (memory.scriptExists ? '' : ' · ⚠ 找不到重建脚本')),
+          memory.message ? el('div', { style: S.note }, memory.message) : null,
+          el('div', { style: { marginTop: 10, marginBottom: 6 } },
+            el('button', {
+              type: 'button',
+              style: S.chipAdd,
+              disabled: memory.busy,
+              onClick: () => { void saveMemory({ run: true }); },
+            }, memory.busy ? '处理中…' : '立即重建一次')),
+          last ? el('div', { style: S.note }, '最近一次：' + last) : el('div', { style: S.note }, '还没有运行记录。'),
+          memory.script ? el('div', { style: S.mono }, '重建脚本：' + memory.script) : null);
+      }
+
       function renderDetail() {
         const body =
           detail === 'hidden' ? detailHiddenCard()
               : detail === 'native' ? detailNativeCard()
                 : detail === 'force' ? detailForceCard()
                   : detail === 'update' ? detailUpdateCard()
+                  : detail === 'memory' ? detailMemoryCard()
                   : detail === 'cookie' ? el(CookieCleanCard, {})
                     : detail === 'shell' ? el(VisibleShellCard, {})
                       : detail === 'proxy' ? el(ProxyCard, {})
