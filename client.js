@@ -34,6 +34,8 @@ window.__ModuleLoader__.load({
 
     /* ================= 1. 基础设施 ================= */
     const API = '/dsh-lqconfig/api';
+    /** 重启桥：固定端口，和聊天里那条「重启 DSH」链接是同一条链路 */
+    const RESTART_URL = 'http://127.0.0.1:38761/restart';
 
     /* ================= 2. 状态存储与轮询 ================= */
     /* ---------------- 余额徽标：左下角、AGENTS.md 入口下方，间隔可配（默认 1 分钟） ---------------- */
@@ -1437,10 +1439,23 @@ window.__ModuleLoader__.load({
 
       useEffect(() => acquireRulePolling(), []);
       const [balanceRefreshing, setBalanceRefreshing] = useState(false);
+      const [restarting, setRestarting] = useState(false);
+
+      /** 重启按钮：点下去请求的仍是那个固定 web 地址，和聊天里的链接同一条链路 */
+      async function restartNow(event) {
+        event.stopPropagation();
+        if (restarting) return;
+        setRestarting(true);
+        try {
+          await fetch(RESTART_URL, { mode: 'no-cors', cache: 'no-store' });
+        } catch {
+          // 桥没起来（端口没监听）才会走到这里；页面这时不会重启，恢复可点状态
+          setRestarting(false);
+        }
+      }
 
       /** 左下角入口：直接用默认编辑器打开 AGENTS.md（没有就先建一个），改完即生效。 */
-      async function openAgents() {
-        try {
+      async function openAgents() {        try {
           const response = await fetch(API + '/open-agents', { method: 'POST' });
           const data = await response.json();
           if (!data || !data.ok) throw new Error((data && data.error) || ('HTTP ' + response.status));
@@ -1542,7 +1557,24 @@ window.__ModuleLoader__.load({
           }),
           wide ? el('span', {
             style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', opacity: 0.85 },
-          }, balanceRefreshing ? '刷新中…' : bLabel) : null) : null);
+          }, balanceRefreshing ? '刷新中…' : bLabel) : null) : null,
+        el('button', {
+          type: 'button',
+          title: '重启 DSH（和聊天里的链接同一条链路：' + RESTART_URL + '）',
+          onClick: restartNow,
+          disabled: restarting,
+          style: {
+            display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6,
+            width: '100%', padding: wide ? '5px 10px' : '5px', margin: '2px 0 0',
+            background: 'transparent',
+            border: '1px solid ' + (restarting ? 'rgba(128,128,128,0.35)' : V.bd2),
+            borderRadius: 8,
+            color: restarting ? 'rgba(128,128,128,0.9)' : V.fg2,
+            fontSize: 12, lineHeight: '16px',
+            cursor: restarting ? 'default' : 'pointer', fontFamily: 'inherit',
+            whiteSpace: 'nowrap',
+          },
+        }, restarting ? '重启中…' : (wide ? '重启 DSH' : '↻')));
     }
 
     /* ---------------- 强制终止：开关 + 对话下方状态栏的运行时长 ---------------- */
