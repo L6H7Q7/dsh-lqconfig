@@ -5,6 +5,7 @@
  * 后台任务（jobs.kill）、终端进程（terminals.kill）、子代理（subagents.interrupt）。
  */
 import { hostService } from '../lib/host.js';
+import { getPowerShellInfo } from '../lib/powershell.js';
 import { readBool, writeBool } from '../lib/state.js';
 import { sendJson, readBody } from '../lib/http.js';
 
@@ -291,7 +292,7 @@ export const routes = [
         const agent = agents && typeof agents.get === 'function' ? agents.get(sessionId) : undefined;
         scope = { agent: Boolean(agent), terminalsSource: agent ? resolveTerminals(agent).source : '' };
       }
-      return sendJson(res, 200, { ok: true, services, scope });
+      return sendJson(res, 200, { ok: true, services, scope, powershell: await getPowerShellInfo() });
     },
   },
 ];

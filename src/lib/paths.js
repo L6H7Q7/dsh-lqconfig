@@ -6,6 +6,7 @@
  */
 import path from 'node:path';
 import os from 'node:os';
+import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));      // .../src/lib
@@ -29,26 +30,35 @@ export function patchPath() {
 /** 用户全局指令文件；左下角入口与状态显示都看它 */
 export const AGENTS_FILE = path.join(dshHome(), 'AGENTS.md');
 
-/**
- * 当前代理地址的状态文件 —— 本机脚本/插件读取它拿 lqconfig 代理地址，
- * 避免各处把端口写死。只写一个位置，内容随代理启停与端口变化刷新。
- */
-export const PROXY_ENDPOINT_FILE = path.join(dshHome(), 'lqconfig-proxy.json');
-
 /** 本插件自己的开关状态（openNative / balanceBadge / forceStop / cookie* …） */
 export const nativeStatePath = rootPath('state.json');
 
 /** HTTP 路由前缀（同源，供设置页「LQ配置」使用） */
 export const ROUTE_PREFIX = '/dsh-lqconfig';
 
-/** 桌面版主程序；可用 DSH_DESKTOP_EXE 覆盖 */
+/**
+ * 桌面版主程序：没有任何写死的路径，全从运行环境推。
+ *   1. DSH_DESKTOP_EXE 环境变量（可手动指定）
+ *   2. 宿主进程自己的 exe（Electron 主进程里就是 DSH 主程序）
+ *   3. 从 process.resourcesPath（...\resources）往上一级找
+ * 都推不出来就返回空串，调用方据此报错，不会去猜别的机器的安装位置。
+ */
 export function exePath() {
-  return process.env.DSH_DESKTOP_EXE || 'D:\\AI\\Agent\\DeepSeek Harness\\DeepSeek Harness.exe';
+  if (process.env.DSH_DESKTOP_EXE) return process.env.DSH_DESKTOP_EXE;
+  const execPath = process.execPath || '';
+  if (/DeepSeek Harness\.exe$/i.test(execPath)) return execPath;
+  const resources = process.resourcesPath;
+  if (resources) {
+    const candidate = path.join(path.dirname(resources), 'DeepSeek Harness.exe');
+    if (existsSync(candidate)) return candidate;
+  }
+  return '';
 }
 
-/** 桌面版更新源配置文件：主进程只在它存在时才认为「有更新源」 */
+/** 桌面版更新源配置文件：主进程只在它存在时才认为「有更新源」；推不出主程序时返回空串 */
 export function appUpdateYmlPath() {
-  return path.join(path.dirname(exePath()), 'resources', 'app-update.yml');
+  const exe = exePath();
+  return exe ? path.join(path.dirname(exe), 'resources', 'app-update.yml') : '';
 }
 
 /** 屏蔽期间文件存放在插件目录，原样保留；关闭开关即放回原处 */

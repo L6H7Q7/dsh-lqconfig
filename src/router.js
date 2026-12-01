@@ -13,7 +13,6 @@ import * as nativeOpen from './features/native-open.js';
 import * as balance from './features/balance.js';
 import * as forceStop from './features/force-stop.js';
 import * as cookieClean from './features/cookie-clean.js';
-import * as proxyRoutes from './features/proxy-routes.js';
 import * as sessionIndex from './features/session-index.js';
 import * as misc from './features/misc.js';
 
@@ -25,7 +24,6 @@ export const FEATURES = [
   balance,
   forceStop,
   cookieClean,
-  proxyRoutes,
   sessionIndex,
   misc,
 ];

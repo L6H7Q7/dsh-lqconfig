@@ -9,9 +9,7 @@
 ## 目录
 
 ```
-index.js                 装配单：定时器、预热、路由注册（约 170 行）
-proxy.js                 代理内核：订阅解析 / 生命周期 / 选节点（883 行，暂未再拆）
-system-proxy.js          系统代理开关 + 看门狗
+index.js                 装配单：定时器、路由注册（约 90 行）
 src/
   router.js              路由汇总：FEATURES 数组 + /api/state 聚合
   lib/
@@ -20,6 +18,7 @@ src/
     backup.js            写文件前的备份与清理（stamp / pruneBackups）
     http.js              sendJson / readBody / errorText
     host.js              宿主上下文、hostService、log
+    powershell.js        PowerShell 适配：5.1 / 7 二选一、统一参数、跑脚本或命令
   features/              一个功能一个文件
     api-channel.js       「隐藏 API」：写 cordis.patch.yml
     update-block.js      屏蔽版本更新：搬 app-update.yml
@@ -27,11 +26,9 @@ src/
     balance.js           余额
     force-stop.js        强制终止 + 回合计时 + /api/diag
     cookie-clean.js      认证 Cookie 自动清理
-    proxy-health.js      体检 + 自动故障转移 + 代理地址状态文件
-    proxy-routes.js      代理 HTTP 接口
     misc.js              打开 AGENTS.md / 重启应用
-client.js                浏览器半（单文件，内部分 12 个区，见文件头）
-scripts/                 pwsh 脚本：余额、资源管理器置顶、系统代理
+client.js                浏览器半（单文件，内部分 11 个区，见文件头）
+scripts/                 pwsh 脚本：余额、资源管理器置顶
 ```
 
 ## 一个功能模块长什么样
@@ -71,4 +68,4 @@ export async function summarize() {
 
 - `node --check` 全部 `.js` 通过
 - `import()` 一次 `index.js` 无报错（导出 `apply, inject, name`）
-- 重启 DSH 后：设置 → LQ配置 各开关可拨、左下角代理徽标在、「命令执行」总开关能一键全开/全关
+- 重启 DSH 后：设置 → LQ配置 各开关可拨、左下角 AGENTS.md 入口与余额在、「命令执行」总开关能一键全开/全关

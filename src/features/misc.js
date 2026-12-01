@@ -9,30 +9,38 @@ import { spawn } from 'node:child_process';
 import { AGENTS_FILE, exePath, RESTART_HELPER } from '../lib/paths.js';
 import { sendJson, errorText } from '../lib/http.js';
 
-/** 找本机可用的文本编辑器：优先 VS Code，最后退回系统记事本。 */
+/** 找本机可用的文本编辑器：优先 VS Code，最后退回系统记事本（全部按环境变量推，不写死盘符） */
 function findEditor() {
   const local = process.env.LOCALAPPDATA || '';
+  const programFiles = process.env.ProgramFiles || 'C:\\Program Files';
+  const programFilesX86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
   const candidates = [
-    path.join(local, 'Programs', 'Microsoft VS Code', 'Code.exe'),
-    'C:\\Program Files\\Microsoft VS Code\\Code.exe',
-    path.join(local, 'Programs', 'Microsoft VS Code Insiders', 'Code - Insiders.exe'),
-    path.join(local, 'Programs', 'Notepad++', 'notepad++.exe'),
-    'C:\\Program Files\\Notepad++\\notepad++.exe',
+    local ? path.join(local, 'Programs', 'Microsoft VS Code', 'Code.exe') : '',
+    path.join(programFiles, 'Microsoft VS Code', 'Code.exe'),
+    path.join(programFilesX86, 'Microsoft VS Code', 'Code.exe'),
+    local ? path.join(local, 'Programs', 'Microsoft VS Code Insiders', 'Code - Insiders.exe') : '',
+    local ? path.join(local, 'Programs', 'Notepad++', 'notepad++.exe') : '',
+    path.join(programFiles, 'Notepad++', 'notepad++.exe'),
   ];
   for (const exe of candidates) {
     if (exe && existsSync(exe)) return exe;
   }
-  return 'C:\\Windows\\notepad.exe';
+  return path.join(process.env.SystemRoot || 'C:\\Windows', 'notepad.exe');
 }
 
-/** 用本机编辑器打开 AGENTS.md，方便直接编辑全局规则。 */
+/** 用本机编辑器打开 AGENTS.md，方便直接编辑全局规则；文件不存在就先建一个空的。 */
 export async function openAgentsFile() {
-  if (!existsSync(AGENTS_FILE)) throw new Error('AGENTS.md 不存在：' + AGENTS_FILE);
   if (process.platform !== 'win32') throw new Error('当前平台不支持：' + process.platform);
+  let created = false;
+  if (!existsSync(AGENTS_FILE)) {
+    await fs.mkdir(path.dirname(AGENTS_FILE), { recursive: true });
+    await fs.writeFile(AGENTS_FILE, '', 'utf8');
+    created = true;
+  }
   const editor = findEditor();
   try {
     const logFile = path.join(os.tmpdir(), 'dsh-lqconfig-open-agents.log');
-    await fs.appendFile(logFile, new Date().toISOString() + ' editor=' + editor + '\n', 'utf8');
+    await fs.appendFile(logFile, new Date().toISOString() + ' editor=' + editor + ' created=' + created + '\n', 'utf8');
   } catch { /* 日志失败不影响打开 */ }
   // DSH 宿主带 ELECTRON_RUN_AS_NODE=1，子进程会继承；不清理的话 VS Code 会退化成
   // 「Node 执行脚本」，把 AGENTS.md 当 JS 跑而不是打开编辑器。
@@ -41,12 +49,13 @@ export async function openAgentsFile() {
   const child = spawn(editor, [AGENTS_FILE], { detached: true, stdio: 'ignore', windowsHide: false, env });
   child.on('error', () => { /* 编辑器启动失败时静默，前端不阻塞 */ });
   child.unref();
-  return { path: AGENTS_FILE, editor };
+  return { path: AGENTS_FILE, editor, created };
 }
 
 /** 重启应用：交给独立助手进程，它拉起 EXE 前把 ELECTRON_RUN_AS_NODE 洗掉。 */
-async function restartApp() {
+export async function restartApp() {
   const exe = exePath();
+  if (!exe) throw new Error('找不到 DSH 主程序，可用环境变量 DSH_DESKTOP_EXE 指定完整路径');
   if (!existsSync(exe)) throw new Error('找不到应用可执行文件：' + exe);
 
   // 旧写法（wscript → cmd → start exe）在宿主里必然把 EXE 起成纯 Node：

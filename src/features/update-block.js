@@ -27,6 +27,7 @@ export function writeBlockUpdate(enabled) {
 export async function syncUpdateBlock(enabled) {
   const live = appUpdateYmlPath();
   const parked = parkedUpdateYmlPath();
+  if (!live) throw new Error('找不到 DSH 主程序，算不出更新配置文件的位置（可设 DSH_DESKTOP_EXE）');
   const liveExists = existsSync(live);
   const parkedExists = existsSync(parked);
   if (enabled) {
@@ -49,7 +50,7 @@ export async function summarize() {
   return {
     blockUpdate: await readBlockUpdate(),
     updateYmlPath: appUpdateYmlPath(),
-    updateYmlExists: existsSync(appUpdateYmlPath()),
+    updateYmlExists: Boolean(appUpdateYmlPath()) && existsSync(appUpdateYmlPath()),
   };
 }
 

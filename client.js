@@ -5,17 +5,16 @@
  *
  * 文件分区（改哪块先看这里）：
  *   1  基础设施：模块壳、请求工具
- *   2  状态存储与轮询（代理 / 余额 / AGENTS.md 入口）
+ *   2  状态存储与轮询（余额 / AGENTS.md 入口）
  *   3  通用 UI：样式表 S、Switch
  *   4  原生打开：通知与拦截安装
  *   5  命令执行（visible-shell 卡片）
- *   6  代理：设置卡片
- *   7  余额：设置卡片
- *   8  设置页装配：LqSection 首页列表与二级页
- *   9  认证 Cookie：设置卡片
- *  10  代理状态徽标与弹层（侧边栏 + overlay）
- *  11  强制终止：输入框下方状态条
- *  12  插件注册：apply
+ *   6  余额：设置卡片
+ *   7  设置页装配：LqSection 首页列表与二级页
+ *   8  认证 Cookie：设置卡片
+ *   9  侧边栏底部：AGENTS.md 入口 + 余额
+ *  10  强制终止：输入框下方状态条
+ *  11  插件注册：apply
  */
 window.__ModuleLoader__.load({
   id: 'dsh-lqconfig',
@@ -37,63 +36,7 @@ window.__ModuleLoader__.load({
     const API = '/dsh-lqconfig/api';
 
     /* ================= 2. 状态存储与轮询 ================= */
-    /* ---------------- 代理状态：侧边栏徽标与设置卡片共用 ---------------- */
-    let proxySnapshot = {
-      state: null, error: '', at: 0,
-      popover: false, busy: '', message: '', tone: 'note',
-    };
-    const proxySubscribers = new Set();
-    function publishProxy(patch) {
-      proxySnapshot = { ...proxySnapshot, ...patch };
-      for (const listener of [...proxySubscribers]) listener();
-    }
-    function useProxyStatus() {
-      return React.useSyncExternalStore(
-        React.useCallback((listener) => { proxySubscribers.add(listener); return () => proxySubscribers.delete(listener); }, []),
-        () => proxySnapshot,
-      );
-    }
-    let proxyRequestId = 0;
-    async function refreshProxyStatus() {
-      const id = ++proxyRequestId;
-      try {
-        const response = await fetch(API + '/proxy/state', { cache: 'no-store' });
-        const data = await response.json();
-        if (!data.ok) throw new Error(data.error || 'HTTP ' + response.status);
-        if (id === proxyRequestId) publishProxy({ state: data, error: '', at: Date.now() });
-      } catch (error) {
-        if (id === proxyRequestId) publishProxy({ error: String(error && error.message ? error.message : error) });
-      }
-    }
-    /** 多个挂载点共用同一份轮询，最后一个卸下时停表 */
-    let proxyPollTimer = null;
-    let proxyPollUsers = 0;
-    function acquireProxyPolling() {
-      proxyPollUsers += 1;
-      if (proxyPollTimer === null) {
-        void refreshProxyStatus();
-        proxyPollTimer = setInterval(() => {
-          if (typeof document !== 'undefined' && document.hidden) return;
-          if (proxySnapshot.busy) return;
-          void refreshProxyStatus();
-        }, 20000);
-        if (typeof document !== 'undefined') {
-          document.addEventListener('visibilitychange', onProxyVisibility);
-        }
-      }
-      return () => {
-        proxyPollUsers -= 1;
-        if (proxyPollUsers > 0 || proxyPollTimer === null) return;
-        clearInterval(proxyPollTimer);
-        proxyPollTimer = null;
-        if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onProxyVisibility);
-      };
-    }
-    function onProxyVisibility() {
-      if (typeof document !== 'undefined' && !document.hidden) void refreshProxyStatus();
-    }
-
-    /* ---------------- 余额徽标：左下角、代理上方，间隔可配（默认 1 分钟） ---------------- */
+    /* ---------------- 余额徽标：左下角、AGENTS.md 入口下方，间隔可配（默认 1 分钟） ---------------- */
     let balanceSnapshot = { data: null, error: '', at: 0, enabled: true, intervalMinutes: 1 };
     const balanceSubscribers = new Set();
     function publishBalance(patch) {
@@ -107,7 +50,7 @@ window.__ModuleLoader__.load({
       );
     }
     /* ---------------- AGENTS.md 入口：左下角最上方，点击直接打开编辑 ---------------- */
-    let ruleSnapshot = { loaded: false, rules: false, error: '' };
+    let ruleSnapshot = { loaded: false, rules: false, path: '', error: '' };
     const ruleSubscribers = new Set();
     function publishRule(patch) {
       ruleSnapshot = { ...ruleSnapshot, ...patch };
@@ -124,7 +67,7 @@ window.__ModuleLoader__.load({
         const response = await fetch(API + '/state', { cache: 'no-store' });
         const data = await response.json();
         if (!data || !data.ok) throw new Error((data && data.error) || ('HTTP ' + response.status));
-        publishRule({ loaded: true, rules: data.agentsExists === true, error: '' });
+        publishRule({ loaded: true, rules: data.agentsExists === true, path: data.agentsPath || '', error: '' });
       } catch (error) {
         publishRule({ loaded: true, error: String(error && error.message ? error.message : error) });
       }
@@ -267,16 +210,6 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function timeAgo(ms) {
-      if (!ms) return '无记录';
-      const diff = Math.max(0, Date.now() - ms);
-      if (diff < 60000) return '刚刚';
-      const minutes = Math.floor(diff / 60000);
-      if (minutes < 60) return minutes + ' 分钟前';
-      const hours = Math.floor(minutes / 60);
-      if (hours < 24) return hours + ' 小时前';
-      return Math.floor(hours / 24) + ' 天前';
-    }
     function durationText(ms) {
       if (!ms || ms < 0) return '—';
       const minutes = Math.floor(ms / 60000);
@@ -285,16 +218,6 @@ window.__ModuleLoader__.load({
       const hours = Math.floor(minutes / 60);
       if (hours < 24) return hours + ' 小时 ' + (minutes % 60) + ' 分';
       return Math.floor(hours / 24) + ' 天 ' + (hours % 24) + ' 小时';
-    }
-
-    /**
-     * 体检结果解读：只有「内核在跑 + 最近测过 + 明确失败」才算连不通。
-     * 还没测（ok 为 null）时沿用旧判断，避免启动瞬间误闪黄灯。
-     */
-    function proxyHealthVerdict(state) {
-      const health = state && state.health ? state.health : null;
-      const unreachable = Boolean(state && state.running && health && health.ok === false && health.at);
-      return { health, unreachable };
     }
 
     /* 颜色统一走宿主主题令牌，深浅色自动适配；令牌缺失时用与原样式接近的兜底值 */
@@ -764,251 +687,8 @@ window.__ModuleLoader__.load({
         message ? el('div', { style: tone === 'warn' ? S.warn : tone === 'ok' ? S.ok : S.note }, message) : null);
     }
 
-    /* ================= 6. 代理：设置卡片 ================= */
-    function ProxyCard() {
-      const [state, setState] = useState({ hasUrl: false, enabled: false, running: false, current: '', version: '', port: 0, host: '', commonRegions: [] });
-      const [urlInput, setUrlInput] = useState('');
-      const [portInput, setPortInput] = useState('');
-      const [refreshInput, setRefreshInput] = useState('');
-      const [warmupInput, setWarmupInput] = useState('');
-      const [regions, setRegions] = useState([]);
-      const [available, setAvailable] = useState([]);
-      const [busy, setBusy] = useState('');
-      const [message, setMessage] = useState('');
-      const [tone, setTone] = useState('note');
-
-      useEffect(() => {
-        void load();
-        const timer = setInterval(() => {
-          if (typeof document !== 'undefined' && document.hidden) return;
-          void load();
-        }, 20000);
-        return () => clearInterval(timer);
-      }, []);
-
-      async function call(path, init) {
-        const res = await fetch(API + path, init || {});
-        const data = await res.json();
-        if (!data.ok) throw new Error(data.error || '请求失败');
-        return data;
-      }
-
-      async function load() {
-        try {
-          const data = await call('/proxy/state');
-          setState(data);
-          setRegions(Array.isArray(data.regions) ? data.regions : []);
-          setPortInput(data.port ? String(data.port) : '');
-          setRefreshInput(data.refreshMinutes ? String(data.refreshMinutes) : '');
-          setWarmupInput(data.warmupSeconds !== undefined && data.warmupSeconds !== null ? String(data.warmupSeconds) : '');
-        } catch (error) {
-          setTone('warn');
-          setMessage('读取失败：' + String(error && error.message ? error.message : error));
-        }
-      }
-
-      async function loadRegions() {
-        setBusy('regions');
-        setMessage('');
-        try {
-          const data = await call('/proxy/regions');
-          setAvailable(data.regions || []);
-          if (data.regions && data.regions.length) {
-            setTone('ok');
-            setMessage('从订阅读到 ' + data.regions.length + ' 个地区');
-          } else {
-            setTone('warn');
-            setMessage('订阅里没读到地区，请检查链接');
-          }
-        } catch (error) {
-          setTone('warn');
-          setMessage('读取地区失败：' + String(error && error.message ? error.message : error));
-        }
-        setBusy('');
-      }
-
-      async function saveUrl() {
-        if (!urlInput.trim()) { setTone('warn'); setMessage('请先填入机场链接'); return; }
-        setBusy('url');
-        setMessage('');
-        try {
-          await call('/proxy/set', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url: urlInput.trim() }) });
-          setUrlInput('');
-          await load();
-          await loadRegions();
-          setTone('ok');
-          setMessage('链接已保存，现在可以打开开关');
-        } catch (error) {
-          setTone('warn');
-          setMessage('保存链接失败：' + String(error && error.message ? error.message : error));
-        }
-        setBusy('');
-      }
-
-      async function toggle(next) {
-        if (next && !state.hasUrl) { setTone('warn'); setMessage('请先填写机场链接'); return; }
-        setBusy('toggle');
-        setMessage('');
-        try {
-          await call('/proxy/set', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ enabled: next }) });
-          if (next) {
-            setTone('ok');
-            setMessage('已允许 DSH 按需使用代理。内核不会现在启动，等真正需要时或点「测试延迟并刷新节点」才拉起。');
-          } else {
-            setTone('note');
-            setMessage('已禁止使用代理，已停止内核');
-          }
-          await load();
-        } catch (error) {
-          setTone('warn');
-          setMessage('操作失败：' + String(error && error.message ? error.message : error));
-          await load();
-        }
-        setBusy('');
-      }
-
-      function toggleRegion(name) {
-        setRegions((prev) => (prev.indexOf(name) >= 0 ? prev.filter((item) => item !== name) : prev.concat([name])));
-      }
-
-      async function saveRegions() {
-        setBusy('regions-save');
-        setMessage('');
-        try {
-          await call('/proxy/set', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ regions }) });
-          setTone('ok');
-          setMessage(regions.length ? '偏好已保存：' + regions.join(' → ') : '偏好已清空，将在全部节点里选最低延迟');
-          await load();
-        } catch (error) {
-          setTone('warn');
-          setMessage('保存偏好失败：' + String(error && error.message ? error.message : error));
-        }
-        setBusy('');
-      }
-
-      async function saveTuning() {
-        const port = Number(portInput);
-        const refresh = Number(refreshInput);
-        const warmup = Number(warmupInput);
-        if (!Number.isInteger(port) || port < 1 || port > 65535) { setTone('warn'); setMessage('端口需在 1–65535 之间'); return; }
-        if (!Number.isInteger(refresh) || refresh < 1) { setTone('warn'); setMessage('订阅刷新需为正整数（分钟）'); return; }
-        if (!Number.isInteger(warmup) || warmup < 0 || warmup > 600) { setTone('warn'); setMessage('启动延迟需在 0–600 秒之间'); return; }
-        setBusy('tuning');
-        setMessage('');
-        try {
-          const saved = await call('/proxy/set', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ port, refreshMinutes: refresh, warmupSeconds: warmup }) });
-          setTone('ok');
-          setMessage('已保存：端口 ' + port + '，订阅刷新 ' + refresh + ' 分钟，启动延迟 ' + warmup + ' 秒'
-            + (saved && saved.portRestarted ? '；端口已变更，内核已按新端口重启' : ''));
-          await load();
-        } catch (error) {
-          setTone('warn');
-          setMessage('保存失败：' + String(error && error.message ? error.message : error));
-        }
-        setBusy('');
-      }
-
-      async function test() {
-        setBusy('test');
-        setMessage('刷新订阅并测速中，最多十几秒…');
-        try {
-          const result = await call('/proxy/ensure', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ force: true }),
-          });
-          setTone('ok');
-          setMessage((result.refreshed ? '订阅已刷新 · ' : '') + '连通：' + result.region + ' / ' + result.node + '（' + result.delay + 'ms，共 ' + result.nodes + ' 个节点）' + (result.verified ? ' · YouTube 已验证' : '') + (result.verifyFallback ? '（真实站验证均未通过，已按延迟回退）' : ''));
-          await load();
-        } catch (error) {
-          setTone('warn');
-          setMessage('测试失败：' + String(error && error.message ? error.message : error));
-          await load();
-        }
-        setBusy('');
-      }
-
-      const preferenceRegions = Array.isArray(state.commonRegions) && state.commonRegions.length
-        ? state.commonRegions
-        : ['香港', '澳门', '台湾', '新加坡', '日本', '美国', '英国', '韩国', '德国', '荷兰', '土耳其'];
-      const airportLabel = '自动（YouTube 验证）';
-
-      return el('div', { style: S.card },
-        el('div', { style: S.head },
-          el('div', { style: S.title }, '自动代理工具'),
-          el(Switch, {
-            checked: state.enabled,
-            disabled: busy !== '' || !state.hasUrl,
-            label: '自动代理',
-            onChange: (event) => { void toggle(event.target.checked); },
-          })),
-        el('div', { style: S.desc }, '开启后，DSH 可以在需要时通过本插件自动切换代理、使用代理；关闭后禁止使用。开关只是授权，不会立刻启动内核——真正需要时（或点下方「测试延迟并刷新节点」）才拉起。开关需要先填好机场链接。'),
-        el('div', { style: { display: 'flex', gap: 8, marginTop: 12 } },
-          el('input', {
-            type: 'text',
-            value: urlInput,
-            placeholder: state.hasUrl ? ('已保存：' + state.host + '（重新填写可替换）') : 'https://…/api/v1/client/…?token=…',
-            onChange: (event) => setUrlInput(event.target.value),
-            style: { flex: 1, minWidth: 0, padding: '6px 10px', borderRadius: 8, border: '1px solid rgba(128,128,128,0.35)', background: 'transparent', color: 'inherit', fontSize: 13 },
-          }),
-          el('button', { style: S.btn, onClick: () => { void saveUrl(); } }, '保存链接')),
-        el('div', { style: { display: 'flex', gap: 8, marginTop: 10, alignItems: 'center', flexWrap: 'wrap' } },
-          el('span', { style: { fontSize: 12, opacity: 0.7 } }, '端口'),
-          el('input', {
-            type: 'number', value: portInput, min: 1, max: 65535,
-            onChange: (event) => setPortInput(event.target.value),
-            style: { width: 80, padding: '5px 8px', borderRadius: 8, border: '1px solid rgba(128,128,128,0.35)', background: 'transparent', color: 'inherit', fontSize: 13 },
-          }),
-          el('span', { style: { fontSize: 12, opacity: 0.7, marginLeft: 6 } }, '订阅刷新（分钟）'),
-          el('input', {
-            type: 'number', value: refreshInput, min: 1,
-            onChange: (event) => setRefreshInput(event.target.value),
-            style: { width: 80, padding: '5px 8px', borderRadius: 8, border: '1px solid rgba(128,128,128,0.35)', background: 'transparent', color: 'inherit', fontSize: 13 },
-          }),
-          el('span', { style: { fontSize: 12, opacity: 0.7, marginLeft: 6 } }, '启动延迟（秒）'),
-          el('input', {
-            type: 'number', value: warmupInput, min: 0, max: 600,
-            onChange: (event) => setWarmupInput(event.target.value),
-            style: { width: 80, padding: '5px 8px', borderRadius: 8, border: '1px solid rgba(128,128,128,0.35)', background: 'transparent', color: 'inherit', fontSize: 13 },
-          }),
-          el('button', { style: S.btn, onClick: () => { void saveTuning(); } }, '保存'),
-          el('span', { style: S.note }, '改端口会自动重启内核（几秒内生效）；启动延迟 = DSH 启动后多久拉起内核并开系统代理（下次重启生效）')),
-        el('div', { style: S.status },
-          '状态：' + (state.running ? '运行中' : '未运行')
-          + (state.running && state.health && state.health.ok === false ? ' · 境外连不通' : '')
-          + (airportLabel ? ' · ' + airportLabel : '')
-          + (state.running && state.current ? ' · ' + state.current : '')
-          + (state.delay ? ' · ' + state.delay + ' ms' : '')
-          + (state.version ? ' · 内核 ' + state.version : '')
-          + (state.port ? ' · 端口 ' + state.port : '')
-          + (state.running && state.startedAt ? ' · 已运行 ' + durationText(Date.now() - state.startedAt) : '')
-          + (busy ? ' · 处理中…' : '')),
-        el('div', { style: S.mono },
-          '订阅更新：' + (state.providerUpdatedAt ? timeAgo(state.providerUpdatedAt) : '未拉取')
-          + ' · 上次选节点：' + (state.lastPick ? timeAgo(state.lastPick.at) + '（' + state.lastPick.node + (state.lastPick.verified ? ' · YouTube 已验证' : '') + '）' : '无记录')),
-        state.enabled ? el('div', { style: { marginTop: 14 } },
-          el('div', { style: { fontSize: 13, fontWeight: 600 } }, '节点偏好（点击顺序即优先级）'),
-          el('div', { style: S.note }, '常用地区清单固定，与机场无关：机场有该地区就用，没有就自动跳过；不选则全部节点挑最低延迟。'),
-          el('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 10 } },
-            preferenceRegions.map((name) => {
-              const index = regions.indexOf(name);
-              return el('button', {
-                key: name,
-                style: index >= 0 ? { ...S.btn, ...S.primary } : S.btn,
-                onClick: () => toggleRegion(name),
-              }, (index >= 0 ? (index + 1) + '. ' : '') + name);
-            })),
-          el('div', { style: { display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' } },
-            el('button', { style: S.btn, onClick: () => { void loadRegions(); } }, '读取地区'),
-            el('button', { style: S.btn, onClick: () => { void saveRegions(); } }, '保存偏好'),
-            el('button', { style: S.btn, onClick: () => { void test(); } }, '测试延迟并刷新节点')),
-          available.length > 0 ? el('div', { style: S.note }, '当前机场实际地区：' + available.map((item) => item.name + '（' + item.count + '）').join('、')) : null) : null,
-        message ? el('div', { style: tone === 'warn' ? S.warn : tone === 'ok' ? S.ok : S.note }, message) : null,
-        el('div', { style: S.mono }, '偏好：' + (regions.length ? regions.join(' → ') : '未设置（全部节点里选最低）')));
-    }
-
     /** 设置页卡片：左下角余额徽标的开关与现状 */
-    /* ================= 7. 余额：设置卡片 ================= */
+    /* ================= 6. 余额：设置卡片 ================= */
     function BalanceCard() {
       const store = useBalance();
       const [busy, setBusy] = useState(false);
@@ -1053,12 +733,12 @@ window.__ModuleLoader__.load({
             label: '左下角余额徽标',
             onChange: (event) => { void onToggle(event.target.checked); },
           })),
-        el('div', { style: S.desc }, '开启后，在侧边栏左下角、代理状态正上方常驻显示账号余额与峰谷档位；窗口重新变为可见时立即刷新一次。关掉后停止全部请求，不残留后台轮询。数据源与手动排查的 balance.ps1 -Json 完全一致。'),
+        el('div', { style: S.desc }, '开启后，在侧边栏左下角、AGENTS.md 入口下方常驻显示账号余额与峰谷档位；窗口重新变为可见时立即刷新一次。关掉后停止全部请求，不残留后台轮询。数据源与手动排查的 balance.ps1 -Json 完全一致。'),
         el('div', { style: S.status }, '当前：' + (!store.enabled ? '已关闭（停止轮询）'
           : data ? (String(data.text || '') + ' ' + String(data.tierText || '') + ' · 更新于 ' + String(data.checkedAt || '—'))
             : '尚未取到（等待首次刷新）')),
         store.error ? el('div', { style: S.warn }, '取数失败：' + store.error) : null,
-        el('div', { style: S.note }, '颜色口径与代理徽标一致：绿色＝正常（低谷价），红色＝异常或高峰价，灰色＝尚未取到。'),
+        el('div', { style: S.note }, '颜色口径：绿色＝正常（低谷价），红色＝异常或高峰价，灰色＝尚未取到。'),
         el('div', { style: { display: 'flex', gap: 8, marginTop: 12, alignItems: 'center', flexWrap: 'wrap' } },
           el('span', { style: { fontSize: 12, opacity: 0.7 } }, '轮询间隔（分钟，1–60）'),
           el('input', {
@@ -1076,7 +756,7 @@ window.__ModuleLoader__.load({
         el('div', { style: S.mono }, '当前间隔：每 ' + String(store.intervalMinutes || 1) + ' 分钟（默认 1 分钟；1 分钟约 1440 次/天）'));
     }
 
-    /* ================= 8. 设置页装配 ================= */
+    /* ================= 7. 设置页装配 ================= */
     function LqSection() {
       const native = useNativeState();
       const forceStop = useForceStopSetting();
@@ -1107,9 +787,7 @@ window.__ModuleLoader__.load({
         console: { enabled: true, push: true }, loaded: false, busy: false,
       });
 
-      const proxyStore = useProxyStatus();
       const balanceStore = useBalance();
-      useEffect(() => acquireProxyPolling(), []);
 
       /* 二级页按 Esc 返回列表 */
       useEffect(() => {
@@ -1284,17 +962,6 @@ window.__ModuleLoader__.load({
         return data;
       }
 
-      async function toggleProxy(next) {
-        setListMessage('');
-        try {
-          await postJson('/proxy/set', { enabled: next });
-          await refreshProxyStatus();
-        } catch (error) {
-          setListMessage('代理开关操作失败：' + String(error && error.message ? error.message : error));
-          await refreshProxyStatus();
-        }
-      }
-
       async function saveCookieToggle(next) {
         setListMessage('');
         setCookie(current => (current ? { ...current, enabled: next } : { enabled: next, min: 30, keep: 2 }));
@@ -1418,16 +1085,6 @@ window.__ModuleLoader__.load({
 
       /* ---------- 首页列表 ---------- */
 
-      function proxyHint() {
-        const st = proxyStore.state || {};
-        if (st.running) {
-          const bad = Boolean(st.health && st.health.ok === false && st.health.at);
-          return (bad ? '连不通' : '运行中') + (st.delay ? ' · ' + st.delay + ' ms' : '');
-        }
-        if (st.enabled) return '已授权 · 未启动';
-        return '未启用';
-      }
-
       function balanceHint() {
         if (!balanceStore.enabled) return '已关闭';
         const data = balanceStore.data;
@@ -1545,13 +1202,6 @@ window.__ModuleLoader__.load({
             },
           ], 1),
           group([
-            {
-              name: '代理',
-              hint: proxyHint(),
-              checked: Boolean(proxyStore.state && proxyStore.state.enabled),
-              target: 'proxy',
-              onToggle: next => { void toggleProxy(next); },
-            },
             {
               name: '余额显示',
               hint: balanceHint(),
@@ -1689,21 +1339,15 @@ window.__ModuleLoader__.load({
                   : detail === 'memory' ? detailMemoryCard()
                   : detail === 'cookie' ? el(CookieCleanCard, {})
                     : detail === 'shell' ? el(VisibleShellCard, {})
-                      : detail === 'proxy' ? el(ProxyCard, {})
-                        : detail === 'balance' ? el(BalanceCard, {}) : null;
+                      : detail === 'balance' ? el(BalanceCard, {}) : null;
         return el('div', { style: S.page }, detailBack(), body);
       }
 
       return detail ? renderDetail() : renderList();
     }
 
-    /**
-     * 侧边栏底部常驻代理状态徽标：圆点 + 简短状态，点击弹出详情。
-     * 余额行渲染在同一列内的正上方——slot 容器是横向 flex，独立注册会被排成左右并排，
-     * 所以这里让代理组件自己竖排两行，代理保持左对齐。
-     */
     /* ---------------- 认证 Cookie 自动清理：开关 + 阈值 + 保留条数 ---------------- */
-    /* ================= 9. 认证 Cookie：设置卡片 ================= */
+    /* ================= 8. 认证 Cookie：设置卡片 ================= */
     function CookieCleanCard() {
       const [state, setState] = useState({ enabled: true, keep: 2, min: 30, report: null });
       const [minInput, setMinInput] = useState('30');
@@ -1785,71 +1429,26 @@ window.__ModuleLoader__.load({
         message ? el('div', { style: S.note }, message) : null);
     }
 
-    /* ================= 10. 代理状态徽标与弹层 ================= */
-    function ProxyStatusBadge(props) {
+    /* ================= 9. 侧边栏底部：AGENTS.md 入口 + 余额 ================= */
+    function SidebarFooter(props) {
       const wide = props.wide !== false;
-      const store = useProxyStatus();
-      const state = store.state;
       const balance = useBalance();
       const ruleStatus = useRuleStatus();
 
-      useEffect(() => acquireProxyPolling(), []);
       useEffect(() => acquireRulePolling(), []);
       const [balanceRefreshing, setBalanceRefreshing] = useState(false);
-      const [sysProxyBusy, setSysProxyBusy] = useState(false);
-      const [ytDelay, setYtDelay] = useState({ loading: true, running: false, ok: false, delay: null });
-      // YouTube 延迟：参考余额的刷新模式——定时轮询、窗口可见时立即刷新、点击立即测
-      async function refreshYtDelay(force) {
-        try {
-          const res = await fetch(API + '/proxy/yt-delay' + (force ? '?force=1' : ''), { cache: 'no-store' });
-          const data = await res.json();
-          if (!data.ok) throw new Error(data.error || ('HTTP ' + res.status));
-          const patch = {
-            loading: false,
-            running: Boolean(data.running),
-            ok: Boolean(data.ok && data.running && typeof data.delay === 'number' && data.delay > 0),
-            delay: typeof data.delay === 'number' && data.delay > 0 ? data.delay : null,
-          };
-          setYtDelay(patch);
-          return patch;
-        } catch {
-          const patch = { loading: false, running: false, ok: false, delay: null };
-          setYtDelay(patch);
-          return patch;
-        }
-      }
-      useEffect(() => {
-        let retryTimer = null;
-        let tries = 0;
-        // 启动时内核可能还在预热：未运行则每 4 秒补测一次（最多 5 次），之后进入常规轮询
-        async function start() {
-          const data = await refreshYtDelay();
-          if (data && !data.running && tries < 5) {
-            tries += 1;
-            retryTimer = setTimeout(() => { void start(); }, 4000);
-          }
-        }
-        void start();
-        const timer = setInterval(() => {
-          if (typeof document !== 'undefined' && document.hidden) return;
-          void refreshYtDelay();
-        }, 15000);
-        function onVisibility() {
-          if (typeof document !== 'undefined' && !document.hidden) void refreshYtDelay(true);
-        }
-        if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility);
-        return () => {
-          clearInterval(timer);
-          if (retryTimer !== null) clearTimeout(retryTimer);
-          if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
-        };
-      }, []);
 
-      /** 左下角入口：直接用默认编辑器打开 AGENTS.md，改完即生效。 */
+      /** 左下角入口：直接用默认编辑器打开 AGENTS.md（没有就先建一个），改完即生效。 */
       async function openAgents() {
         try {
-          await fetch(API + '/open-agents', { method: 'POST' });
-        } catch { /* 打开失败不打断用户 */ }
+          const response = await fetch(API + '/open-agents', { method: 'POST' });
+          const data = await response.json();
+          if (!data || !data.ok) throw new Error((data && data.error) || ('HTTP ' + response.status));
+          publishRule({ error: '' });
+          await refreshRuleStatus();
+        } catch (error) {
+          publishRule({ error: String(error && error.message ? error.message : error) });
+        }
       }
 
       async function onBalanceRefresh(event) {
@@ -1875,55 +1474,10 @@ window.__ModuleLoader__.load({
           : ruleStatus.rules ? '#1e8449' : 'rgba(128,128,128,0.45)';
       const aHalo = ruleStatus.error || !ruleStatus.loaded ? 'none'
         : ruleStatus.rules ? '0 0 0 3px rgba(30,132,73,0.16)' : 'none';
-      const aDetail = ruleStatus.error ? '点击打开 AGENTS.md 编辑（状态：' + ruleStatus.error + '）'
-        : '点击打开 AGENTS.md 直接编辑全局规则';
-
-      const running = Boolean(state && state.running);
-      const enabled = Boolean(state && state.enabled);
-      const healthVerdict = proxyHealthVerdict(state);
-      const color = store.error ? '#c0392b'
-        : running ? (healthVerdict.unreachable ? '#c28b30' : '#1e8449')
-          : enabled ? '#c28b30' : 'rgba(128,128,128,0.6)';
-      // ---- 系统代理开关（左下角节点右侧按钮）：只切系统代理，不动内核，可秒开秒关 ----
-      const sysProxyState = state && state.systemProxy ? state.systemProxy : null;
-      const sysProxyKnown = Boolean(sysProxyState && typeof sysProxyState.enabled === 'boolean');
-      const sysProxyOn = Boolean(sysProxyKnown && sysProxyState.enabled === true);
-      const sysLabel = !sysProxyKnown ? '…' : sysProxyOn ? '运行中' : '已关闭';
-      async function toggleSysProxy() {
-        if (sysProxyBusy) return;
-        setSysProxyBusy(true);
-        try {
-          const res = await fetch(API + '/proxy/system-proxy', {
-            method: 'POST', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ enabled: !sysProxyOn }),
-          });
-          const data = await res.json();
-          if (!data || !data.ok) throw new Error((data && data.error) || ('HTTP ' + res.status));
-          await refreshProxyStatus();
-        } catch (error) {
-          publishProxy({ error: String(error && error.message ? error.message : error) });
-        }
-        setSysProxyBusy(false);
-      }
-      const label = store.error ? '代理状态未知'
-        : !state ? '读取中…'
-          : running ? (healthVerdict.unreachable ? '连不通' : (state.current || '代理运行中'))
-            : enabled ? '内核未启动'
-              : '代理已关闭';
-      const ytLabel = ytDelay.loading ? '…'
-        : !ytDelay.running ? '—'
-          : ytDelay.ok && ytDelay.delay ? ytDelay.delay + 'ms'
-            : '网络错误';
-      // 延迟分级：≤400ms 绿、≤1000ms 黄、更慢或失败 红
-      const ytColor = ytDelay.loading || !ytDelay.running ? 'rgba(128,128,128,0.6)'
-        : ytDelay.ok && ytDelay.delay
-          ? (ytDelay.delay <= 400 ? '#1e8449' : ytDelay.delay <= 1000 ? '#c28b30' : '#c0392b')
-          : '#c0392b';
-      const detail = '代理：' + label
-        + (state && state.delay ? '（' + state.delay + 'ms）' : '')
-        + (state && state.port ? '（端口 ' + state.port + '）' : '')
-        + (healthVerdict.unreachable && healthVerdict.health.at
-          ? '｜体检：境外连不通（' + timeAgo(healthVerdict.health.at) + ' 测得）' : '');
+      const aDetail = ruleStatus.error ? '点不开：' + ruleStatus.error + '（' + (ruleStatus.path || '') + '）'
+        : ruleStatus.rules
+          ? '点击打开 ' + (ruleStatus.path || 'AGENTS.md') + ' 直接编辑全局规则'
+          : '当前还没有 ' + (ruleStatus.path || 'AGENTS.md') + '，点一下新建并打开';
 
       const bData = balance.data;
       const bPeak = Boolean(bData && bData.tier === 'peak');
@@ -1988,161 +1542,9 @@ window.__ModuleLoader__.load({
           }),
           wide ? el('span', {
             style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', opacity: 0.85 },
-          }, balanceRefreshing ? '刷新中…' : bLabel) : null) : null,
-        el('div', {
-          style: { display: 'flex', alignItems: 'center', gap: 4, minWidth: 0, width: wide ? '100%' : 'auto' },
-        },
-          el('button', {
-            type: 'button',
-            title: detail + '，点击查看详情',
-            'aria-expanded': store.popover ? 'true' : 'false',
-            onClick: (event) => {
-              event.stopPropagation();
-              void refreshProxyStatus();
-              publishProxy({ popover: !proxySnapshot.popover, message: '', tone: 'note' });
-            },
-            style: {
-              display: 'flex', alignItems: 'center', gap: 8, flex: '0 1 auto',
-              minWidth: 0, padding: wide ? '6px 10px' : '6px', margin: 0,
-              background: 'transparent', border: 'none', borderRadius: 8, cursor: 'pointer',
-              color: 'inherit', fontSize: 12, textAlign: 'left', justifyContent: wide ? 'flex-start' : 'center',
-            },
-          },
-            el('span', {
-              'aria-hidden': 'true',
-              style: {
-                width: 8, height: 8, flex: '0 0 auto', borderRadius: 4, background: color,
-                boxShadow: running ? '0 0 0 3px rgba(30,132,73,0.16)' : 'none',
-                transition: 'background .2s',
-              },
-            }),
-            wide ? el('span', {
-              style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', opacity: 0.85 },
-            }, label) : null),
-          wide ? el('button', {
-            type: 'button',
-            title: '对 YouTube 的延迟（点击立即测量）',
-            onClick: (event) => { event.stopPropagation(); void refreshYtDelay(true); },
-            style: {
-              flex: '1 1 auto', padding: '2px 6px', margin: 0, borderRadius: 999, border: 'none',
-              background: 'transparent', color: ytColor, fontSize: 11, lineHeight: '16px',
-              cursor: 'pointer', whiteSpace: 'nowrap', fontFamily: 'inherit', textAlign: 'center',
-            },
-          }, ytLabel) : null,
-          el('button', {
-            type: 'button',
-            title: sysProxyKnown
-              ? (sysProxyOn ? '系统代理运行中。点击关闭（内核不停，可秒切）' : '系统代理已关闭。点击重新开启')
-              : '系统代理状态读取中…',
-            'aria-label': '系统代理：' + sysLabel,
-            onClick: (event) => { event.stopPropagation(); void toggleSysProxy(); },
-            disabled: sysProxyBusy,
-            style: {
-              flex: '0 0 auto', padding: '2px 8px', margin: 0, borderRadius: 999,
-              border: '1px solid ' + (sysProxyOn ? 'rgba(30,132,73,0.38)' : 'rgba(128,128,128,0.35)'),
-              background: sysProxyOn ? 'rgba(30,132,73,0.12)' : 'transparent',
-              color: sysProxyOn ? '#1e8449' : 'rgba(128,128,128,0.9)',
-              fontSize: 11, lineHeight: '16px',
-              cursor: sysProxyBusy ? 'default' : 'pointer',
-              whiteSpace: 'nowrap', fontFamily: 'inherit',
-            },
-          }, sysProxyBusy ? '切换中…' : sysLabel)));
+          }, balanceRefreshing ? '刷新中…' : bLabel) : null) : null);
     }
 
-    /** 徽标弹层：状态明细 + 测试延迟并刷新节点 / 停止内核；渲染在 shell.overlay 里 */
-    function ProxyStatusPopover() {
-      const store = useProxyStatus();
-      if (!store.popover) return null;
-      const state = store.state;
-      const running = Boolean(state && state.running);
-      const close = () => publishProxy({ popover: false, message: '', tone: 'note' });
-
-      async function act(routePath) {
-        const isEnsure = routePath === '/proxy/ensure';
-        publishProxy({
-          busy: routePath,
-          message: isEnsure ? '刷新订阅并测速中，最多十几秒…' : '正在停止内核…',
-          tone: 'note',
-        });
-        try {
-          const response = await fetch(API + routePath, isEnsure
-            ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ force: true }) }
-            : { method: 'POST' });
-          const data = await response.json();
-          if (!data.ok) throw new Error(data.error || 'HTTP ' + response.status);
-          if (isEnsure) {
-            publishProxy({
-              message: (data.refreshed ? '订阅已刷新 · ' : '') + '连通：' + data.region + ' / ' + data.node + '（' + data.delay + 'ms，共 ' + data.nodes + ' 个节点）',
-              tone: 'ok',
-            });
-          } else {
-            publishProxy({ message: '已停止内核', tone: 'note' });
-          }
-        } catch (error) {
-          publishProxy({ message: '操作失败：' + (error && error.message ? error.message : error), tone: 'warn' });
-        }
-        publishProxy({ busy: '' });
-        await refreshProxyStatus();
-      }
-
-      const rows = [
-        ['开关', state ? (state.enabled ? '已授权' : '已关闭') : '读取中…'],
-        ['内核', running ? '运行中' + (state.version ? ' · v' + state.version : '') : '未运行'],
-        ['端口', state && state.port ? String(state.port) : '—'],
-        ['当前节点', state && state.current ? state.current : '—'],
-        ['延迟', state && state.delay ? state.delay + ' ms' : '—'],
-        ['体检', state && state.health && state.health.at
-          ? (state.health.ok === true
-            ? '境外连通正常' + (state.health.delay ? ' · ' + state.health.delay + ' ms' : '')
-            : state.health.ok === false ? '境外连不通' : '内核未运行，未检测')
-            + ' · ' + timeAgo(state.health.at) + '测得'
-          : '待首次检测'],
-        ['已运行', running && state.startedAt ? durationText(Date.now() - state.startedAt) : '—'],
-        ['偏好', state && state.regions && state.regions.length ? state.regions.join(' → ') : '未设置（全部节点取最低）'],
-        ['订阅更新', state && state.providerUpdatedAt ? timeAgo(state.providerUpdatedAt) : '未拉取'],
-        ['上次选节点', state && state.lastPick ? timeAgo(state.lastPick.at) + ' · ' + state.lastPick.node : '无记录'],
-      ];
-
-      return el('div', { style: { position: 'absolute', inset: 0 } },
-        el('div', { onClick: close, style: { position: 'absolute', inset: 0 } }),
-        el('div', {
-          role: 'dialog',
-          'aria-label': '代理状态',
-          onClick: (event) => event.stopPropagation(),
-          style: {
-            position: 'absolute', left: 12, bottom: 12, width: 320, maxWidth: 'calc(100vw - 24px)',
-            background: 'var(--dsw-alias-background-primary, #fff)', color: 'var(--dsw-alias-label-primary, #222)',
-            border: '1px solid rgba(128,128,128,0.3)', borderRadius: 12, padding: 14, fontSize: 13,
-            boxShadow: '0 10px 36px rgba(0,0,0,0.24)',
-          },
-        },
-          el('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 } },
-            el('strong', { style: { fontSize: 13 } }, '代理状态'),
-            el('button', { type: 'button', style: { ...S.btn, padding: '3px 8px', fontSize: 12 }, onClick: close }, '关闭')),
-          el('div', { style: { marginTop: 10, display: 'grid', gridTemplateColumns: 'auto 1fr', gap: '4px 10px' } },
-            rows.flatMap(([label, value]) => [
-              el('span', { key: 'l-' + label, style: { opacity: 0.6, whiteSpace: 'nowrap' } }, label),
-              el('span', { key: 'v-' + label, style: { wordBreak: 'break-all' } }, value),
-            ])),
-          store.error ? el('div', { style: { ...S.warn, marginTop: 8 } }, '读取失败：' + store.error) : null,
-          store.message ? el('div', {
-            style: {
-              marginTop: 8, fontSize: 12,
-              color: store.tone === 'warn' ? '#c0392b' : store.tone === 'ok' ? '#1e8449' : 'inherit',
-              opacity: store.tone === 'note' ? 0.7 : 1,
-            },
-          }, store.message) : null,
-          el('div', { style: { display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap' } },
-            el('button', { type: 'button', style: S.btn, disabled: Boolean(store.busy) || !(state && state.enabled),
-              onClick: () => { void act('/proxy/ensure'); } }, store.busy === '/proxy/ensure' ? '刷新中…' : '测试延迟并刷新节点'),
-            el('button', { type: 'button', style: S.btn, disabled: Boolean(store.busy) || !running,
-              onClick: () => { void act('/proxy/stop'); } }, '停止内核'),
-            el('button', { type: 'button', style: S.btn, disabled: Boolean(store.busy),
-              onClick: () => { void refreshProxyStatus(); } }, '刷新')),
-          el('div', { style: { ...S.note, marginTop: 8 } }, '每 20 秒自动刷新；完整设置在「设置 → LQ配置 → 自动代理工具」。')));
-    }
-
-    /** 输入框下方统计行里的代理状态胶囊（🟢 代理中 / 🟡 未代理 / 🔴 故障），点击打开 LQ配置 */
     /* ---------------- 强制终止：开关 + 对话下方状态栏的运行时长 ---------------- */
     let forceStopSnapshot = { enabled: true, loaded: false };
     const forceStopSubscribers = new Set();
@@ -2195,7 +1597,7 @@ window.__ModuleLoader__.load({
      * 对话下方状态栏条目：运行时长 + 强制终止。
      * 运行态与起点由 Host 的 /api/turn-clock 给（刷新页面也不跳表），客户端只负责显示与点击。
      */
-    /* ================= 11. 强制终止 ================= */
+    /* ================= 10. 强制终止 ================= */
     function ForceStopDock(props) {
       const sessionId = props && typeof props.sessionId === 'string' ? props.sessionId : '';
       const setting = useForceStopSetting();
@@ -2390,7 +1792,7 @@ window.__ModuleLoader__.load({
           : null);
     }
 
-    /* ================= 12. 插件注册 ================= */
+    /* ================= 11. 插件注册 ================= */
     function apply(ctx) {
       void loadBalanceSettings();
       void loadForceStopSetting();
@@ -2398,13 +1800,10 @@ window.__ModuleLoader__.load({
       ctx.slots.inject('shell.overlay', () => ctx.slots.register({
         name: 'shell.overlay', id: 'dsh-lqconfig.native-open-notice', order: 90,
       }, NativeOpenNotice));
-      ctx.slots.inject('shell.overlay', () => ctx.slots.register({
-        name: 'shell.overlay', id: 'dsh-lqconfig.proxy-status', order: 91,
-      }, ProxyStatusPopover));
-      // 余额行由 ProxyStatusBadge 内部渲染在代理上方（slot 本身是横向 flex，独立注册会并排）
+      // AGENTS.md 入口与余额两行竖排：slot 本身是横向 flex，独立注册会并排
       ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
-        name: 'sidebar.footer.action', id: 'dsh-lqconfig.proxy-badge', order: 90,
-      }, ProxyStatusBadge));
+        name: 'sidebar.footer.action', id: 'dsh-lqconfig.sidebar-footer', order: 90,
+      }, SidebarFooter));
       ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
         name: 'conversation.composer.dock', id: 'dsh-lqconfig.force-stop', order: -1,
       }, ForceStopDock));

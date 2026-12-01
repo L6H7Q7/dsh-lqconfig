@@ -10,6 +10,7 @@ import { promises as fs } from 'node:fs';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { resolvePowerShell, WINDOWS_POWERSHELL } from '../lib/powershell.js';
 import { pathToFileURL } from 'node:url';
 import { nativeStatePath, focusScriptPath } from '../lib/paths.js';
 import { readStateFile, writeStateFile } from '../lib/state.js';
@@ -99,7 +100,12 @@ export async function readNativeSettings() {
     throw error;
   }
   const value = JSON.parse(text.replace(/^\uFEFF/, ''));
-  if (!value || typeof value !== 'object' || Array.isArray(value) || typeof value.openNative !== 'boolean') {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('系统打开设置格式无效：state.json 必须是对象');
+  }
+  // state.json 里这个键可能还没被写过（其它开关先写了自己的键），缺省按「关」处理
+  if (value.openNative === undefined) return { openNative: false };
+  if (typeof value.openNative !== 'boolean') {
     throw new Error('系统打开设置格式无效：state.json 的 openNative 必须是布尔值');
   }
   return { openNative: value.openNative };
@@ -151,7 +157,7 @@ const nativeEncodedCommand = Buffer.from(NATIVE_OPEN_POWERSHELL, 'utf16le').toSt
 
 function launchNativePath(target) {
   return new Promise((resolve, reject) => {
-    const executable = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const executable = resolvePowerShell();
     let stdout = '', stderr = '', settled = false;
     const env = { ...process.env, DSH_LQ_NATIVE_OPEN_PATH: target };
     // The DSH host runs Electron as Node; inheriting this makes VS Code exit without showing a window.
@@ -284,7 +290,9 @@ function revealNativeLocation(target, directory, select) {
 const FOCUS_TIMEOUT_MS = 4000;
 
 async function focusExistingExplorer(target, mode, select) {
-  const executable = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  // 这个脚本要加载 UIAutomationClient/UIAutomationTypes（.NET Framework 的 WPF 程序集），
+  // 只有系统自带的 5.1 一定带；PowerShell 7 上可能找不到，所以固定用 5.1。
+  const executable = WINDOWS_POWERSHELL;
   const args = ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
     '-File', focusScriptPath, '-Target', target, '-Mode', mode];
   if (select) args.push('-Select');

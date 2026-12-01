@@ -1,8 +1,8 @@
 /**
  * 余额显示：调本插件自带的 scripts/balance.ps1 -Json，带 20 秒缓存。
  */
-import { spawn } from 'node:child_process';
 import { balanceScriptPath } from '../lib/paths.js';
+import { runPowerShell } from '../lib/powershell.js';
 import { readStateFile, writeStateFile } from '../lib/state.js';
 import { sendJson, readBody, errorText } from '../lib/http.js';
 
@@ -39,49 +39,27 @@ export async function writeBalanceInterval(minutes) {
   return { balanceIntervalMinutes: rounded };
 }
 
-/** 余额取数：pwsh 只用 PATH 名，不硬编码 WindowsApps 下带版本号的绝对路径 */
+/** 余额取数：调插件自带的 scripts/balance.ps1 -Json（5.1 / 7 自适应，见 src/lib/powershell.js） */
 export async function readBalance() {
   const now = Date.now();
   if (balanceCache.data && now - balanceCache.at < BALANCE_CACHE_MS) return balanceCache.data;
 
-  const result = await new Promise((resolve) => {
-    let settled = false;
-    const done = (value) => { if (!settled) { settled = true; resolve(value); } };
-    let child;
-    try {
-      child = spawn('pwsh', ['-NoProfile', '-NonInteractive', '-File', balanceScriptPath, '-Json'], {
-        windowsHide: true,
-      });
-    } catch (error) {
-      return done({ ok: false, error: '无法启动 pwsh：' + error.message });
-    }
-    let stdout = '';
-    let stderr = '';
-    const timer = setTimeout(() => {
-      try { child.kill(); } catch { /* 尽力而为 */ }
-      done({ ok: false, error: '余额脚本超时（' + Math.round(BALANCE_TIMEOUT_MS / 1000) + ' 秒）' });
-    }, BALANCE_TIMEOUT_MS);
-    child.stdout.on('data', (chunk) => { stdout += chunk; });
-    child.stderr.on('data', (chunk) => { stderr += chunk; });
-    child.on('error', (error) => {
-      clearTimeout(timer);
-      done({ ok: false, error: '无法启动 pwsh：' + error.message });
-    });
-    child.on('close', () => {
-      clearTimeout(timer);
-      const line = stdout.split(/\r?\n/u).map((item) => item.trim()).filter(Boolean).pop() || '';
-      try {
-        const data = JSON.parse(line);
-        if (data && data.ok) balanceCache = { at: Date.now(), data };
-        done(data);
-      } catch {
-        const hint = stderr.trim().split(/\r?\n/u).filter(Boolean).pop() || '余额脚本输出无法解析';
-        done({ ok: false, error: hint.slice(0, 300), raw: line.slice(0, 200) });
-      }
-    });
-  });
-
-  return result;
+  const result = await runPowerShell({ file: balanceScriptPath, args: ['-Json'], timeoutMs: BALANCE_TIMEOUT_MS });
+  if (result.timedOut) {
+    return { ok: false, error: '余额脚本超时（' + Math.round(BALANCE_TIMEOUT_MS / 1000) + ' 秒）' };
+  }
+  const line = result.stdout.split(/\r?\n/u).map((item) => item.trim()).filter(Boolean).pop() || '';
+  let data;
+  try {
+    data = JSON.parse(line);
+  } catch {
+    const hint = result.stderr.trim().split(/\r?\n/u).filter(Boolean).pop()
+      || result.error
+      || '余额脚本输出无法解析';
+    return { ok: false, error: String(hint).slice(0, 300), raw: line.slice(0, 200), shell: result.shell };
+  }
+  if (data && data.ok) balanceCache = { at: Date.now(), data };
+  return data;
 }
 
 /** 聚合给 /api/state 用的字段 */

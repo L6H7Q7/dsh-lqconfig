@@ -243,8 +243,7 @@ async function main() {
   if (dry) {
     const env = cleanEnv();
     const tree = swapAsar ? unpackedTreeLookRunnable(swapAsar) : null;
-    log('DRY would kill mihomo pids=[' + listPids('mihomo.exe').join(',') + ']' +
-      ' dsh pids=[' + listPids('DeepSeek Harness.exe').join(',') + '] (skip self ' + process.pid + '),' +
+    log('DRY would kill dsh pids=[' + listPids('DeepSeek Harness.exe').join(',') + '] (skip self ' + process.pid + '),' +
       ' swap=' + (swapAsar ? (fs.existsSync(swapAsar) ? 'yes' : 'asar-missing') + ' treeOk=' + (tree && tree.ok) : 'no') +
       ', launch with ELECTRON_RUN_AS_NODE=' +
       (env.ELECTRON_RUN_AS_NODE === undefined ? 'removed' : 'STILL SET') +
@@ -252,7 +251,6 @@ async function main() {
     return;
   }
 
-  killPids('mihomo.exe');
   killPids('DeepSeek Harness.exe');
   await sleep(1500);
 

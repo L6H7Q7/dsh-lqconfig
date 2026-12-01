@@ -2,8 +2,7 @@
  * 记忆开关 —— 会话索引自动重建
  *
  * DSH 启动后延迟几秒，跑一次 `memory\build-index.mjs`，把历史对话整理成
- * 能搜的索引（会话索引.html / .md）。和「代理预热」是同一种模式：
- * 延迟干活、不阻塞 apply、失败只记日志。
+ * 能搜的索引（会话索引.html / .md）。做法是：延迟干活、不阻塞 apply、失败只记日志。
  *
  * 为什么挂在这里而不是 Windows 计划任务：
  *   计划任务只能在登录时触发，而有些机器开机频率很低，索引会过期好几天；
@@ -61,7 +60,11 @@ export async function readLogTail(count = 6) {
  * 直接拿它当 node 用会变成「又启动一个 DSH」，所以必须先试系统 node。
  */
 async function resolveNode() {
-  for (const candidate of ['C:\\Program Files\\nodejs\\node.exe', 'C:\\Program Files (x86)\\nodejs\\node.exe']) {
+  const candidates = [
+    path.join(process.env.ProgramFiles || 'C:\\Program Files', 'nodejs', 'node.exe'),
+    path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'nodejs', 'node.exe'),
+  ];
+  for (const candidate of candidates) {
     try {
       await fs.access(candidate);
       return { file: candidate, env: {} };
