@@ -779,6 +779,8 @@ window.__ModuleLoader__.load({
       const [cookie, setCookie] = useState(null);
       const [listMessage, setListMessage] = useState('');
       const [updateBlock, setUpdateBlock] = useState({ enabled: false, exists: true, path: '', busy: false, message: '' });
+      // 「Python 通道」：开 = 挂 python + 拦 pwsh + 往 AGENTS.md 注入说明；关 = 全部撤回。拨动即时生效。
+      const [pythonTool, setPythonTool] = useState({ enabled: true, mounted: false, blocked: false, notes: false, busy: false, message: '', interpreter: '' });
       // 「记忆开关」：历史对话索引的自动重建。改动即时生效，不触发重启。
       const [memory, setMemory] = useState({
         enabled: true, delay: 15, script: '', scriptExists: true, log: [], busy: false, message: '',
@@ -897,6 +899,14 @@ window.__ModuleLoader__.load({
             exists: data.updateYmlExists !== false,
             path: data.updateYmlPath || '',
           }));
+          setPythonTool(current => ({
+            ...current,
+            enabled: data.pythonToolEnabled !== false,
+            mounted: data.pythonTool === true,
+            blocked: data.pwshBlocked === true,
+            notes: data.agentNotes === true,
+            interpreter: data.pythonInterpreter || '',
+          }));
           setMemory(current => ({
             ...current,
             enabled: data.sessionIndexAuto !== false,
@@ -997,6 +1007,36 @@ window.__ModuleLoader__.load({
           });
         } catch (error) {
           setUpdateBlock(current => ({
+            ...current,
+            busy: false,
+            message: '保存失败：' + String(error && error.message ? error.message : error),
+          }));
+          await load();
+        }
+      }
+
+      /** Python 通道：开 = 挂 python + 拦 pwsh，关 = 拆拦截 + 注销 python。拨动即时生效、不重启 */
+      async function savePythonTool(next) {
+        setPythonTool(current => ({ ...current, busy: true, message: '' }));
+        setListMessage('');
+        try {
+          const data = await postJson('/python-tool', { enabled: next });
+          const mounted = data.pythonTool === true;
+          const blocked = data.pwshBlocked === true;
+          const notes = data.agentNotes === true;
+          setPythonTool({
+            enabled: data.pythonToolEnabled !== false,
+            mounted,
+            blocked,
+            notes,
+            busy: false,
+            interpreter: data.pythonInterpreter || '',
+            message: mounted
+              ? '已切到 python 通道：python 工具已挂上，pwsh 调用会被工具守卫直接拒绝，并把「用 python」的说明写进 AGENTS.md（下一轮就生效）。'
+              : '已切回 pwsh 通道：拦截锁已拆除，pwsh 立即恢复可用，python 工具已注销，AGENTS.md 里的说明也一并撤掉。',
+          });
+        } catch (error) {
+          setPythonTool(current => ({
             ...current,
             busy: false,
             message: '保存失败：' + String(error && error.message ? error.message : error),
@@ -1187,6 +1227,14 @@ window.__ModuleLoader__.load({
               onToggle: next => { void saveUpdateBlock(next); },
             },
             {
+              name: 'Python 通道',
+              hint: pythonTool.mounted ? 'python（pwsh 已拦）' : 'pwsh',
+              checked: pythonTool.mounted,
+              disabled: pythonTool.busy,
+              target: 'python',
+              onToggle: next => { void savePythonTool(next); },
+            },
+            {
               name: '记忆开关',
               hint: memory.enabled ? '启动后 ' + memory.delay + ' 秒重建' : '已关闭',
               checked: memory.enabled,
@@ -1286,6 +1334,31 @@ window.__ModuleLoader__.load({
           forceStopMessage ? el('div', { style: S.note }, forceStopMessage) : null);
       }
 
+      function detailPythonCard() {
+        return el('div', { style: S.card },
+          el('div', { style: S.head },
+            el('div', { style: S.title }, 'Python 通道（替代 pwsh）'),
+            el(Switch, {
+              checked: pythonTool.mounted,
+              disabled: pythonTool.busy,
+              label: 'Python 通道',
+              onChange: event => { void savePythonTool(event.target.checked); },
+            })),
+          el('div', { style: S.desc }, '给模型换一条不经过 PowerShell 的执行通道：直接 spawn 本机自带的 CPython 跑代码；需要 git / pnpm / 构建时，在 python 里用 subprocess 调外部程序。两个方向都是即时生效、不用重启。'),
+          el('div', { style: S.desc }, '开：挂上 python 工具，同时给 pwsh 加一道工具守卫 —— 模型仍看得见 pwsh，但每次调用都会被直接拒绝，并被告知改用 python。'),
+          el('div', { style: S.desc }, '关：拆掉守卫（pwsh 立刻恢复可用），并注销 python 工具，回到原始状态。'),
+          el('div', { style: S.desc }, '另外，开启时会在 ~/.dsh/AGENTS.md 末尾注入一段「执行通道：请用 python」的说明（带标记，只动自己那一段），关闭时整段删除。这样模型第一轮就知道该用 python，而不用先撞一次墙。'),
+          el('div', { style: S.warn }, '为什么不像以前那样直接停用 pwsh 插件行：那样会把工具从注册表摘掉，历史会话恢复时报 “tool-pwsh … waiting for shell”，表现就是禁用后发不出消息。守卫方案不动注册表，老会话照常恢复。'),
+          el('div', { style: S.status }, '当前：' + (pythonTool.mounted ? 'python 通道' : 'pwsh 通道')
+            + (pythonTool.blocked ? ' · pwsh 已拦' : ' · pwsh 未拦')
+            + (pythonTool.notes ? ' · AGENTS.md 已注入' : ' · AGENTS.md 未注入')
+            + (pythonTool.busy ? ' · 处理中…' : '')
+            + ' · 保存即时生效'),
+          pythonTool.interpreter ? el('div', { style: S.mono }, '解释器：' + pythonTool.interpreter) : null,
+          pythonTool.message ? el('div', { style: S.note }, pythonTool.message) : null,
+          el('div', { style: S.note }, '注意：python 工具由宿主进程直接 spawn，不走 dsh 的文件沙箱；当前 danger-full-access 下没有差别，切到 workspace-write 时要留意。'));
+      }
+
       function detailUpdateCard() {
         return el('div', { style: S.card },
           el('div', { style: S.head },
@@ -1338,6 +1411,7 @@ window.__ModuleLoader__.load({
               : detail === 'native' ? detailNativeCard()
                 : detail === 'force' ? detailForceCard()
                   : detail === 'update' ? detailUpdateCard()
+                  : detail === 'python' ? detailPythonCard()
                   : detail === 'memory' ? detailMemoryCard()
                   : detail === 'cookie' ? el(CookieCleanCard, {})
                     : detail === 'shell' ? el(VisibleShellCard, {})

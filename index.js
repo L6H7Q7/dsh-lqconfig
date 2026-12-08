@@ -18,6 +18,7 @@ import { createHandler } from './src/router.js';
 import { readCookieCleanupSettings, ensureCookieCleanupWatcher, stopCookieCleanupWatcher } from './src/features/cookie-clean.js';
 import { readBlockUpdate, syncUpdateBlock } from './src/features/update-block.js';
 import { readSessionIndexSettings, rebuildSessionIndex } from './src/features/session-index.js';
+import { initPythonTool } from './src/features/python-tool.js';
 import { restartApp } from './src/features/misc.js';
 
 /** 重启桥的固定端口：聊天里那条重启链接靠它长期可用（DSH 自己的端口每次启动都会变） */
@@ -29,6 +30,10 @@ export const inject = ['webServer'];
 export function apply(ctx) {
   setPluginContext(ctx);
   ctx.effect(() => () => clearPluginContext(ctx), 'dsh-lqconfig: host context');
+
+  // Python 工具（执行通道切换）：开关在「LQ配置 → Python 工具」。
+  // 开 = 注册 python 工具 + 拦掉 pwsh；关 = 拆拦截 + 注销 python。都即时生效、不用重启。
+  ctx.effect(() => initPythonTool(ctx), 'dsh-lqconfig: python tool');
 
   // 会话索引自动重建：DSH 启动后延迟 sessionIndexDelay 秒（默认 15），
   // 跑一次 _会话存档\build-index.mjs，让「会话索引.html」保持最新。

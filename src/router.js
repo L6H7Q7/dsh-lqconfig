@@ -14,6 +14,7 @@ import * as balance from './features/balance.js';
 import * as forceStop from './features/force-stop.js';
 import * as cookieClean from './features/cookie-clean.js';
 import * as sessionIndex from './features/session-index.js';
+import * as pythonTool from './features/python-tool.js';
 import * as misc from './features/misc.js';
 
 /** 装配单：新增功能在这里加一行 */
@@ -25,6 +26,7 @@ export const FEATURES = [
   forceStop,
   cookieClean,
   sessionIndex,
+  pythonTool,
   misc,
 ];
 
